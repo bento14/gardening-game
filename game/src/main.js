@@ -1,103 +1,182 @@
-// Sprout Keeper — entry point. Owns the screens (title, play, paused, over),
-// the fixed-step loop, the screenshot scenes and the sound triggers.
-// The simulation itself lives in world.js; this file only drives it.
+// Boot, input and the game loop for Sprout Keeper. The world and the drawing
+// live in their own modules; this file only wires them to the page.
+import { World, VIEW_W, VIEW_H } from './world.js';
+import { makeRng } from './rng.js';
+import { SoundBank } from './audio.js';
+import { drawWorld } from './render.js';
+import { runShot } from './shots.js';
 
-import { STEP } from './config.js';
-import { makeInput } from './input.js';
-import { makeAudio } from './audio.js';
-import {
-  EVENT_DAY, EVENT_HARVEST, EVENT_HIT, EVENT_OVER, EVENT_PLANT, EVENT_SQUASH,
-  makeWorld,
-} from './world.js';
-import { SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE, makeRenderer } from './render.js';
-import { stageShot } from './shots.js';
+const params = new URLSearchParams(window.location.search);
+const seed = Number(params.get('seed') || '1') || 1;
+const shot = params.get('shot');
+const rng = makeRng(seed);
+const world = new World(rng);
+const sounds = new SoundBank();
 
 const canvas = document.getElementById('game');
-const statusEl = document.getElementById('status');
-const params = new URLSearchParams(window.location.search);
-const seed = Number.parseInt(params.get('seed') || '1', 10) || 1;
-const shot = params.get('shot');
+canvas.width = VIEW_W;
+canvas.height = VIEW_H;
+const ctx = canvas.getContext('2d');
 
-const input = makeInput(canvas);
-const audio = makeAudio();
-const world = makeWorld(seed);
-const renderer = makeRenderer(canvas);
+const input = { left: false, right: false, up: false, down: false, pending: null };
 
-let screen = SCREEN_TITLE;
-let best = 0;
-let last = performance.now();
-let acc = 0;
-let time = 0;
-
-function announce(text) {
-  if (statusEl) statusEl.textContent = text;
+// In a shot scene the world is fast-forwarded once, then rendered still.
+if (shot === 'start' || shot === 'play' || shot === 'end') {
+  runShot(world, shot);
+  drawWorld(ctx, world);
+  window.__shotReady = true;
 }
 
-function startRun() {
-  world.reset(seed);
-  screen = SCREEN_PLAY;
-  announce('Sprout Keeper started. Water the crops, harvest them ripe.');
+const KEYMAP = {
+  ArrowLeft: 'left',
+  KeyA: 'left',
+  ArrowRight: 'right',
+  KeyD: 'right',
+  ArrowUp: 'up',
+  KeyW: 'up',
+  ArrowDown: 'down',
+  KeyS: 'down',
+};
+
+function canvasPoint(event) {
+  const rect = canvas.getBoundingClientRect();
+  return {
+    x: ((event.clientX - rect.left) / rect.width) * VIEW_W,
+    y: ((event.clientY - rect.top) / rect.height) * VIEW_H,
+  };
 }
 
-function endRun() {
-  screen = SCREEN_OVER;
-  best = Math.max(best, world.state.score);
-  audio.over();
-  announce(`Game over. Final score ${world.state.score}.`);
-}
-
-function frame(now) {
-  const dt = Math.min(0.25, (now - last) / 1000);
-  last = now;
-  acc += dt;
-  const keys = input.read();
-  if (keys.mute) audio.toggleMute();
-  if (keys.pause && screen === SCREEN_PLAY) {
-    screen = SCREEN_PAUSED;
-    announce('Paused.');
-  } else if (keys.pause && screen === SCREEN_PAUSED) {
-    screen = SCREEN_PLAY;
-  }
-
-  if (screen === SCREEN_TITLE && keys.confirm) {
-    audio.unlock();
-    startRun();
-  } else if (screen === SCREEN_OVER && keys.confirm) {
-    audio.unlock();
-    startRun();
-  } else if (screen === SCREEN_PLAY) {
-    while (acc >= STEP) {
-      acc -= STEP;
-      time += STEP;
-      const events = world.step(STEP, {
-        x: keys.x, y: keys.y, water: keys.water, action: keys.action, mouseX: keys.mouseX,
-      });
-      if (events & EVENT_HARVEST) audio.harvest(world.state.combo);
-      if (events & EVENT_PLANT) audio.plant();
-      if (events & EVENT_SQUASH) audio.squash();
-      if (events & EVENT_HIT) audio.wither();
-      if (events & EVENT_DAY) audio.day();
-      if (events & EVENT_OVER) {
-        endRun();
-        break;
-      }
-      // One frame's keys steer every step of it; E fires once.
-      keys.action = false;
+function nearestPest(x, y) {
+  let best = null;
+  let bestD = Infinity;
+  for (const pest of world.pests) {
+    const d = Math.hypot(pest.x - x, pest.y - y);
+    if (d < bestD) {
+      bestD = d;
+      best = pest;
     }
   }
-  renderer.draw(world.state, screen, best, time);
+  return best && bestD < 60 ? best : null;
+}
+
+window.addEventListener('keydown', (event) => {
+  if (shot) return; // Shot scenes are stills: no live input.
+  sounds.unlock();
+  const dir = KEYMAP[event.code];
+  if (dir) {
+    input[dir] = true;
+    event.preventDefault();
+    return;
+  }
+  if (event.code === 'Enter') {
+    if (world.state === 'title') {
+      world.start();
+      sounds.dawn();
+    }
+    return;
+  }
+  if (event.code === 'KeyR') {
+    if (world.state === 'over') {
+      world.reset(false);
+      world.start();
+      sounds.dawn();
+    }
+    return;
+  }
+  if (event.code === 'KeyM') {
+    const muted = sounds.toggleMute();
+    world.popup(world.gardener.x, world.gardener.y - 40, muted ? 'Muted' : 'Sound on', '#ffffff');
+    return;
+  }
+  if (world.state !== 'playing') return;
+  if (event.code === 'Digit1' || event.code === 'Digit2' || event.code === 'Digit3') {
+    world.selectSeed(['radish', 'sunflower', 'pumpkin'][Number(event.code.slice(-1)) - 1]);
+    return;
+  }
+  if (event.code === 'Space') {
+    if (world.waterNearest()) sounds.water();
+    event.preventDefault();
+    return;
+  }
+  if (event.code === 'KeyE') {
+    if (world.harvestNearest()) sounds.harvest();
+    return;
+  }
+  if (event.code === 'KeyQ') {
+    const bed = world.nearestBed(world.gardener.x, world.gardener.y, (b) => !b.crop);
+    if (bed && world.plantAt(bed)) sounds.plant();
+  }
+});
+
+window.addEventListener('keyup', (event) => {
+  const dir = KEYMAP[event.code];
+  if (dir) input[dir] = false;
+});
+
+canvas.addEventListener('pointerdown', (event) => {
+  if (shot) return;
+  sounds.unlock();
+  if (world.state === 'title') {
+    world.start();
+    sounds.dawn();
+    return;
+  }
+  if (world.state === 'over') {
+    world.reset(false);
+    world.start();
+    sounds.dawn();
+    return;
+  }
+  const { x, y } = canvasPoint(event);
+  // A beetle clicked: walk over and squash it.
+  const pest = nearestPest(x, y);
+  if (pest) {
+    world.gardener.tx = pest.x;
+    world.gardener.ty = pest.y;
+    input.pending = { kind: 'squash', pest };
+    return;
+  }
+  const bed = world.bedAtPoint(x, y);
+  if (!bed) {
+    // Open ground: just walk there.
+    world.gardener.tx = x;
+    world.gardener.ty = y;
+    input.pending = null;
+    return;
+  }
+  world.gardener.tx = bed.x;
+  world.gardener.ty = bed.y + 30;
+  if (!bed.crop) {
+    input.pending = { kind: 'plant', bed };
+  } else if (bed.crop.withered) {
+    input.pending = null;
+  } else if (bed.crop.water >= bed.crop.def.waterings) {
+    input.pending = { kind: 'harvest', bed };
+  } else {
+    input.pending = { kind: 'water', bed };
+  }
+});
+
+let last = performance.now();
+let overSoundPlayed = false;
+
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  if (!shot) {
+    const wasOver = world.state === 'over';
+    world.update(dt, input);
+    if (world.state === 'over' && !wasOver && !overSoundPlayed) {
+      sounds.gameOver();
+      overSoundPlayed = true;
+    }
+    if (world.state === 'playing') overSoundPlayed = false;
+    drawWorld(ctx, world);
+  }
   requestAnimationFrame(frame);
 }
 
-if (shot) {
-  // A staged screenshot: no loop, no input, the same seed every time.
-  const staged = stageShot(shot, world);
-  screen = staged.screen;
-  time = 0;
-  renderer.draw(world.state, screen, world.state.score, 0);
-  document.title = `Sprout Keeper — ${shot}`;
-} else {
-  world.reset(seed);
-  announce('Sprout Keeper. Press Enter or click to start.');
+if (!shot) {
+  drawWorld(ctx, world);
   requestAnimationFrame(frame);
 }
