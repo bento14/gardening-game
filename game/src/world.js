@@ -1,348 +1,456 @@
-// Sprout Keeper — the simulation. One fixed step, one seeded generator, no
-// dependence on the display: the same seed and the same inputs always give
-// the same run. The renderer only reads `state`.
+// The garden's state and rules: beds, crops, the gardener, beetles, days and
+// seasons, scoring and hearts. Rendering lives in render.js; input in main.js;
+// deterministic replays in shots.js. Nothing here touches the DOM or the clock:
+// time only advances through update(dt).
+import { CROPS, CROP_ORDER, newCrop, stageOf } from './crops.js';
 
-import {
-  BED, BEDS, CROP, CROP_KIND_ORDER, CROP_KINDS, DAY_SECONDS, FIELD,
-  GARDENER, LIVES, PEST, POOL_SIZE, SEASONS, SEEDS_START, SEED_INTERVAL,
-  SPORE, bedCenter,
-} from './config.js';
-import { makeRandom, pick, range } from './random.js';
+export const VIEW_W = 1280;
+export const VIEW_H = 720;
+export const DAY_SECONDS = 40;
+export const TOTAL_DAYS = 5;
+export const COLS = 5;
+export const ROWS = 4;
+export const REACH = 130; // How close the gardener must be to work a bed.
+export const SEASONS = ['Spring', 'Spring', 'Summer', 'Summer', 'Autumn'];
+export const PLOT = { x: 150, y: 104, w: 980, h: 492 };
 
-export const EVENT_NONE = 0;
-export const EVENT_OVER = 1;
-export const EVENT_HIT = 2;
-export const EVENT_HARVEST = 4;
-export const EVENT_PLANT = 8;
-export const EVENT_SQUASH = 16;
-export const EVENT_DAY = 32;
+// Bed geometry, derived from the plot so render and logic agree.
+export const BED_W = 176;
+export const BED_H = 104;
+export const GAP_X = 20;
+export const GAP_Y = 14;
+const GRID_W = COLS * BED_W + (COLS - 1) * GAP_X;
+const GRID_H = ROWS * BED_H + (ROWS - 1) * GAP_Y;
+const GRID_X = PLOT.x + (PLOT.w - GRID_W) / 2;
+const GRID_Y = PLOT.y + (PLOT.h - GRID_H) / 2;
 
-/** Growth bands, from the fraction of the way to ripe: 1 seed, 2 sprout, 3 young, 4 budding, 5 ripe. */
-export function stageOf(crop) {
-  const kind = CROP_KINDS[crop.kind];
-  const f = crop.growth / kind.ripeAt;
-  if (f >= 1) return 5;
-  if (f >= 0.75) return 4;
-  if (f >= 0.5) return 3;
-  if (f >= 0.25) return 2;
-  return 1;
-}
-
-/** True once the crop has grown enough to pick. */
-export function isRipe(crop) {
-  return crop.growth >= CROP_KINDS[crop.kind].ripeAt;
-}
-
-export function makeWorld(seed) {
-  let rng = makeRandom(seed);
-  const state = {
-    seed,
-    elapsed: 0,
-    score: 0,
-    combo: 0,
-    multiplier: 1,
-    lives: LIVES,
-    day: 1,
-    season: SEASONS[0],
-    gardener: {
-      x: FIELD.width / 2 - GARDENER.width / 2,
-      y: GARDENER.maxY,
-      width: GARDENER.width,
-      height: GARDENER.height,
-      invulnerable: 0,
-      watering: false,
-      facing: 1,
-    },
-    beds: [],
-    pests: [],
-    spores: [],
-    particles: [],
-    seeds: SEEDS_START,
-    nextKind: 'sunflower',
-    harvested: 0,
-    seedTimer: SEED_INTERVAL,
-    pestTimer: 4,
-    sporeTimer: 3,
-    shake: 0,
-    flashes: 0,
-    withered: 0,
-    squashed: 0,
+export function bedCenter(col, row) {
+  return {
+    x: GRID_X + col * (BED_W + GAP_X) + BED_W / 2,
+    y: GRID_Y + row * (BED_H + GAP_Y) + BED_H / 2,
   };
-  for (let i = 0; i < BEDS; i += 1) state.beds.push({ crop: null });
-  for (let i = 0; i < POOL_SIZE; i += 1) {
-    state.pests.push({ active: false, x: 0, y: 0, target: 0, speed: 0 });
-    state.spores.push({ active: false, x: 0, y: 0, target: 0, speed: 0, drift: 0 });
+}
+
+export function seasonOf(day) {
+  return SEASONS[Math.max(1, Math.min(TOTAL_DAYS, day)) - 1];
+}
+
+function dist(ax, ay, bx, by) {
+  return Math.hypot(ax - bx, ay - by);
+}
+
+export class World {
+  constructor(rng) {
+    this.rng = rng;
+    this.reset(false);
   }
 
-  function reset(nextSeed) {
-    rng = makeRandom(nextSeed === undefined ? seed : nextSeed);
-    state.seed = nextSeed === undefined ? seed : nextSeed;
-    state.elapsed = 0;
-    state.score = 0;
-    state.combo = 0;
-    state.multiplier = 1;
-    state.lives = LIVES;
-    state.day = 1;
-    state.season = SEASONS[0];
-    state.gardener = {
-      x: FIELD.width / 2 - GARDENER.width / 2,
-      y: GARDENER.maxY,
-      width: GARDENER.width,
-      height: GARDENER.height,
-      invulnerable: 0,
-      watering: false,
-      facing: 1,
-    };
-    state.particles = [];
-    state.seeds = SEEDS_START;
-    state.nextKind = pick(rng, CROP_KIND_ORDER);
-    state.harvested = 0;
-    state.seedTimer = SEED_INTERVAL;
-    state.pestTimer = 4;
-    state.sporeTimer = 3;
-    state.shake = 0;
-    state.flashes = 0;
-    state.withered = 0;
-    state.squashed = 0;
-    for (const bed of state.beds) bed.crop = null;
-    for (const p of state.pests) p.active = false;
-    for (const s of state.spores) s.active = false;
-    // Three crops already growing, one of each kind at a different stage,
-    // so the garden never opens on empty soil.
-    state.beds[0].crop = { kind: 'radish', growth: 35, moisture: 0.7 };
-    state.beds[2].crop = { kind: 'sunflower', growth: 60, moisture: 0.7 };
-    state.beds[4].crop = { kind: 'pumpkin', growth: 92, moisture: 0.7 };
-  }
-
-  function burst(x, y, color, count, speed) {
-    for (let i = 0; i < count; i += 1) {
-      const a = rng() * Math.PI * 2;
-      const v = range(rng, speed * 0.3, speed);
-      state.particles.push({
-        x, y,
-        vx: Math.cos(a) * v,
-        vy: Math.sin(a) * v - 40,
-        life: range(rng, 0.35, 0.7),
-        maxLife: 0.7,
-        color,
-        size: range(rng, 2, 5),
-      });
+  reset(demo) {
+    this.state = 'title'; // title | playing | over
+    this.time = 0;
+    this.day = 1;
+    this.dayTime = 0;
+    this.score = 0;
+    this.hearts = 3;
+    this.seeds = { radish: 8, sunflower: 6, pumpkin: 4 };
+    this.selected = 'radish';
+    this.nextSeed = this.drawBonusSeed();
+    this.beds = [];
+    for (let row = 0; row < ROWS; row++) {
+      for (let col = 0; col < COLS; col++) {
+        const c = bedCenter(col, row);
+        this.beds.push({ col, row, x: c.x, y: c.y, crop: null });
+      }
     }
-    if (state.particles.length > 220) state.particles.splice(0, state.particles.length - 220);
+    this.gardener = {
+      x: VIEW_W / 2,
+      y: 592,
+      tx: VIEW_W / 2,
+      ty: 592,
+      speed: 235,
+      moving: false,
+      facing: 1,
+      blink: 0,
+      canTilt: 0,
+      walkPhase: 0,
+    };
+    this.pests = [];
+    this.spawnTimer = 4;
+    this.popups = [];
+    this.banner = null;
+    this.bannerT = 0;
+    this.overReason = '';
+    this.dayReached = 1;
+    this.endMode = false; // Lazy autopilot: pests come faster, for the end shot.
+    this.harvests = 0;
+    this.squashes = 0;
+    if (demo) this.plantDemoGarden();
   }
 
-  /** The bed nearest the gardener, when it is within watering reach. */
-  function nearBed() {
-    const g = state.gardener;
-    const cx = g.x + g.width / 2;
-    let best = -1;
-    let bestDist = GARDENER.waterReach;
-    for (let i = 0; i < BEDS; i += 1) {
-      const d = Math.abs(bedCenter(i) - cx);
-      if (d < bestDist) {
-        bestDist = d;
-        best = i;
+  // A show garden behind the title screen: every crop at a different stage.
+  plantDemoGarden() {
+    const demo = [
+      [0, 0, 'radish', 2],
+      [1, 0, 'sunflower', 2],
+      [2, 0, 'pumpkin', 4],
+      [3, 0, 'radish', 1],
+      [4, 0, 'sunflower', 3],
+      [0, 1, 'pumpkin', 2],
+      [1, 1, 'radish', 0],
+      [2, 1, 'sunflower', 1],
+      [3, 1, 'pumpkin', 5],
+      [4, 1, 'radish', 2],
+      [0, 2, 'sunflower', 0],
+      [1, 2, 'pumpkin', 1],
+      [2, 2, 'radish', 2],
+      [4, 2, 'sunflower', 2],
+      [1, 3, 'pumpkin', 3],
+      [3, 3, 'sunflower', 3],
+    ];
+    for (const [col, row, type, water] of demo) {
+      const bed = this.bedAt(col, row);
+      if (!bed) continue;
+      bed.crop = newCrop(type);
+      bed.crop.water = water;
+    }
+  }
+
+  drawBonusSeed() {
+    return this.rng.pick(CROP_ORDER);
+  }
+
+  bedAt(col, row) {
+    return this.beds.find((b) => b.col === col && b.row === row) ?? null;
+  }
+
+  bedAtPoint(x, y) {
+    return (
+      this.beds.find(
+        (b) => Math.abs(x - b.x) <= BED_W / 2 && Math.abs(y - b.y) <= BED_H / 2,
+      ) ?? null
+    );
+  }
+
+  nearestBed(x, y, want) {
+    let best = null;
+    let bestD = Infinity;
+    for (const bed of this.beds) {
+      if (want && !want(bed)) continue;
+      const d = dist(x, y, bed.x, bed.y);
+      if (d < bestD) {
+        bestD = d;
+        best = bed;
+      }
+    }
+    return best && bestD <= REACH ? best : null;
+  }
+
+  start() {
+    // A real game starts from bare soil: clear the title screen's demo garden.
+    for (const bed of this.beds) bed.crop = null;
+    this.seeds = { radish: 8, sunflower: 6, pumpkin: 4 };
+    this.state = 'playing';
+    this.day = 1;
+    this.dayTime = 0;
+    this.score = 0;
+    this.hearts = 3;
+    this.pests = [];
+    this.popups = [];
+    this.spawnTimer = 4;
+    this.showBanner(`Spring — Day 1`);
+  }
+
+  showBanner(text) {
+    this.banner = text;
+    this.bannerT = 2.6;
+  }
+
+  popup(x, y, text, color) {
+    this.popups.push({ x, y, text, color: color ?? '#ffffff', t: 0 });
+  }
+
+  addScore(n, x, y) {
+    this.score += n;
+    if (x !== undefined) this.popup(x, y, `+${n}`, '#ffe066');
+  }
+
+  selectSeed(type) {
+    if (CROPS[type]) this.selected = type;
+  }
+
+  // Plant the selected seed in a bed the gardener can reach. Returns true on success.
+  plantAt(bed) {
+    if (!bed || bed.crop) return false;
+    if (this.seeds[this.selected] <= 0) return false;
+    if (dist(this.gardener.x, this.gardener.y, bed.x, bed.y) > REACH) return false;
+    bed.crop = newCrop(this.selected);
+    this.seeds[this.selected]--;
+    this.gardener.canTilt = 0.35;
+    this.popup(bed.x, bed.y - 30, CROPS[this.selected].name, '#cfe8b0');
+    return true;
+  }
+
+  // Water the nearest planted crop that still needs water. Returns true on success.
+  waterNearest() {
+    const bed = this.nearestBed(this.gardener.x, this.gardener.y, (b) =>
+      b.crop && !b.crop.withered && stageOf(b.crop) !== 'ripe',
+    );
+    if (!bed) return false;
+    bed.crop.water = Math.min(bed.crop.water + 1, bed.crop.def.waterings);
+    if (bed.crop.water >= bed.crop.def.waterings && bed.crop.ripeAt === null) {
+      bed.crop.ripeAt = this.time;
+    }
+    this.gardener.canTilt = 0.5;
+    this.addScore(1, bed.x, bed.y - 34);
+    return true;
+  }
+
+  // Water one specific bed (mouse click). Returns true on success.
+  waterBed(bed) {
+    if (!bed || !bed.crop || bed.crop.withered || stageOf(bed.crop) === 'ripe') return false;
+    if (dist(this.gardener.x, this.gardener.y, bed.x, bed.y) > REACH) return false;
+    bed.crop.water = Math.min(bed.crop.water + 1, bed.crop.def.waterings);
+    if (bed.crop.water >= bed.crop.def.waterings && bed.crop.ripeAt === null) {
+      bed.crop.ripeAt = this.time;
+    }
+    this.gardener.canTilt = 0.5;
+    this.addScore(1, bed.x, bed.y - 34);
+    return true;
+  }
+
+  harvestBed(bed) {
+    if (!bed || !bed.crop || bed.crop.withered || stageOf(bed.crop) !== 'ripe') return false;
+    if (dist(this.gardener.x, this.gardener.y, bed.x, bed.y) > REACH + 20) return false;
+    const pts = bed.crop.def.points;
+    this.addScore(pts, bed.x, bed.y - 40);
+    this.popup(bed.x, bed.y - 62, bed.crop.def.name, '#ffe066');
+    bed.crop = null;
+    this.harvests++;
+    return true;
+  }
+
+  // Harvest the nearest ripe crop in reach. Returns true on success.
+  harvestNearest() {
+    const bed = this.nearestBed(this.gardener.x, this.gardener.y, (b) =>
+      b.crop && !b.crop.withered && stageOf(b.crop) === 'ripe',
+    );
+    return bed ? this.harvestBed(bed) : false;
+  }
+
+  squashPest(pest) {
+    const i = this.pests.indexOf(pest);
+    if (i < 0) return false;
+    this.pests.splice(i, 1);
+    this.squashes++;
+    this.gardener.blink = 2.5;
+    this.addScore(5, pest.x, pest.y - 16);
+    this.popup(pest.x, pest.y - 34, 'Squashed!', '#ffb3b3');
+    return true;
+  }
+
+  loseHeart(reason) {
+    this.hearts--;
+    this.dayReached = this.day;
+    if (this.hearts <= 0) {
+      this.hearts = 0;
+      this.gameOver(reason);
+    }
+  }
+
+  gameOver(reason) {
+    this.state = 'over';
+    this.overReason = reason;
+    this.dayReached = this.day;
+    this.pests = [];
+  }
+
+  // Dawn: fresh pests are gone, fresh seeds arrive, and the season moves on.
+  dawn() {
+    this.pests = [];
+    this.day++;
+    this.dayTime = 0;
+    this.spawnTimer = 4;
+    const grant = { radish: 4, sunflower: 3, pumpkin: 2 };
+    grant[this.nextSeed] += 1;
+    for (const key of CROP_ORDER) this.seeds[key] += grant[key];
+    this.nextSeed = this.drawBonusSeed();
+    this.addScore(10);
+    this.showBanner(`${seasonOf(this.day)} — Day ${this.day}`);
+  }
+
+  spawnPest() {
+    const edge = this.rng.int(4);
+    let x;
+    let y;
+    if (edge === 0) {
+      x = this.rng.range(PLOT.x, PLOT.x + PLOT.w);
+      y = PLOT.y + 6;
+    } else if (edge === 1) {
+      x = this.rng.range(PLOT.x, PLOT.x + PLOT.w);
+      y = PLOT.y + PLOT.h - 6;
+    } else if (edge === 2) {
+      x = PLOT.x + 6;
+      y = this.rng.range(PLOT.y, PLOT.y + PLOT.h);
+    } else {
+      x = PLOT.x + PLOT.w - 6;
+      y = this.rng.range(PLOT.y, PLOT.y + PLOT.h);
+    }
+    this.pests.push({
+      x,
+      y,
+      speed: 52 + this.day * 6,
+      chew: 0,
+      target: null,
+      wobble: this.rng.range(0, Math.PI * 2),
+    });
+  }
+
+  // A beetle's target: the nearest living crop, or the gardener when the beds are bare.
+  pestTarget(pest) {
+    let best = null;
+    let bestD = Infinity;
+    for (const bed of this.beds) {
+      if (!bed.crop || bed.crop.withered) continue;
+      const d = dist(pest.x, pest.y, bed.x, bed.y);
+      if (d < bestD) {
+        bestD = d;
+        best = bed;
       }
     }
     return best;
   }
 
-  /** A crop whose growth fell to zero withers: the bed empties, a heart is lost. */
-  function wither(bedIndex, events) {
-    const bed = state.beds[bedIndex];
-    bed.crop = null;
-    state.withered += 1;
-    state.lives -= 1;
-    state.combo = 0;
-    state.multiplier = 1;
-    state.shake = 0.45;
-    burst(bedCenter(bedIndex), FIELD.soilY + 30, '#8d6e63', 14, 180);
-    events |= EVENT_HIT;
-    if (state.lives <= 0) events |= EVENT_OVER;
-    return events;
+  updatePest(pest, dt) {
+    const g = this.gardener;
+    const bed = this.pestTarget(pest);
+    let tx;
+    let ty;
+    if (bed) {
+      tx = bed.x;
+      ty = bed.y;
+    } else {
+      tx = g.x;
+      ty = g.y;
+    }
+    const d = dist(pest.x, pest.y, tx, ty);
+    const wob = Math.sin(this.time * 3 + pest.wobble) * 0.4;
+    if (d > 26) {
+      const step = (pest.speed * dt) / d;
+      pest.x += (tx - pest.x) * step + Math.cos(wob) * 6 * dt;
+      pest.y += (ty - pest.y) * step + Math.sin(wob) * 6 * dt;
+    } else if (bed) {
+      // Chewing a crop: three chews and it withers, costing a heart.
+      pest.chew += dt;
+      if (pest.chew >= 1.8) {
+        pest.chew = 0;
+        bed.crop.damage++;
+        this.popup(bed.x, bed.y - 30, 'Chomp!', '#ff9d9d');
+        if (bed.crop.damage >= 3) {
+          bed.crop.withered = true;
+          this.popup(bed.x, bed.y - 52, 'Withered!', '#d8b48f');
+          this.loseHeart('wither');
+          this.pests.splice(this.pests.indexOf(pest), 1);
+          return;
+        }
+      }
+    }
+    // Touching the gardener: a moving gardener squashes the beetle; a still
+    // one gets bitten. While blinking, every touch is a free squash.
+    const gd = dist(pest.x, pest.y, g.x, g.y);
+    if (gd < 30) {
+      if (g.blink > 0 || g.moving) {
+        this.squashPest(pest);
+      } else {
+        this.pests.splice(this.pests.indexOf(pest), 1);
+        g.blink = 3;
+        this.loseHeart('bite');
+      }
+    }
   }
 
-  /** Advance one fixed step. `input` is {x, y, water, action, mouseX}; returns an event mask. */
-  function step(dt, input) {
-    let events = EVENT_NONE;
-    const g = state.gardener;
-    state.elapsed += dt;
+  update(dt, input) {
+    this.time += dt;
+    for (const p of this.popups) p.t += dt;
+    this.popups = this.popups.filter((p) => p.t < 1.1);
+    if (this.bannerT > 0) this.bannerT -= dt;
+    if (this.state !== 'playing') return;
 
-    const day = Math.floor(state.elapsed / DAY_SECONDS) + 1;
-    if (day !== state.day) {
-      state.day = day;
-      state.season = SEASONS[Math.floor((day - 1) / 3) % SEASONS.length];
-      events |= EVENT_DAY;
+    const g = this.gardener;
+    if (g.blink > 0) g.blink -= dt;
+    if (g.canTilt > 0) g.canTilt -= dt;
+
+    // Movement: arrow/WASD keys, or walking toward a click target.
+    let mx = 0;
+    let my = 0;
+    if (input.left) mx -= 1;
+    if (input.right) mx += 1;
+    if (input.up) my -= 1;
+    if (input.down) my += 1;
+    if (mx !== 0 || my !== 0) {
+      const len = Math.hypot(mx, my);
+      g.x += (mx / len) * g.speed * dt;
+      g.y += (my / len) * g.speed * dt;
+      g.facing = mx !== 0 ? Math.sign(mx) : g.facing;
+      g.moving = true;
+      g.walkPhase += dt * 10;
+      g.tx = g.x;
+      g.ty = g.y;
+    } else if (dist(g.x, g.y, g.tx, g.ty) > 6) {
+      const d = dist(g.x, g.y, g.tx, g.ty);
+      const step = Math.min(g.speed * dt, d);
+      g.x += ((g.tx - g.x) / d) * step;
+      g.y += ((g.ty - g.y) / d) * step;
+      g.facing = g.tx > g.x ? 1 : g.tx < g.x ? -1 : g.facing;
+      g.moving = true;
+      g.walkPhase += dt * 10;
+    } else {
+      g.moving = false;
     }
-    if (g.invulnerable > 0) g.invulnerable -= dt;
-    if (state.shake > 0) state.shake -= dt;
+    g.x = Math.max(PLOT.x + 14, Math.min(PLOT.x + PLOT.w - 14, g.x));
+    g.y = Math.max(PLOT.y + 14, Math.min(PLOT.y + PLOT.h - 6, g.y));
 
-    // Walking: keys win; otherwise glide toward the pointer.
-    let mx = input.x;
-    let my = input.y;
-    if (mx === 0 && input.mouseX !== null && input.mouseX !== undefined) {
-      const centre = g.x + g.width / 2;
-      mx = input.mouseX > centre + 8 ? 1 : input.mouseX < centre - 8 ? -1 : 0;
-    }
-    g.x = Math.min(FIELD.width - g.width, Math.max(0, g.x + mx * GARDENER.speedX * dt));
-    g.y = Math.min(GARDENER.maxY, Math.max(GARDENER.minY, g.y + my * GARDENER.speedY * dt));
-    if (mx !== 0) g.facing = mx;
-
-    // Watering: the nearest bed in reach gets soaked.
-    g.watering = Boolean(input.water);
-    if (input.water) {
-      const bedIndex = nearBed();
-      if (bedIndex >= 0) {
-        const crop = state.beds[bedIndex].crop;
-        if (crop) {
-          crop.moisture = 1;
-          burst(bedCenter(bedIndex), FIELD.soilY + 10, '#7fe7ff', 1, 60);
-        }
+    // A pending click action fires once the gardener arrives.
+    if (input.pending) {
+      const p = input.pending;
+      const target = p.bed ?? p.pest;
+      if (target && dist(g.x, g.y, target.x, target.y) < 56) {
+        input.pending = null;
+        if (p.kind === 'plant') this.plantAt(p.bed);
+        else if (p.kind === 'water') this.waterBed(p.bed);
+        else if (p.kind === 'harvest') this.harvestBed(p.bed);
+        else if (p.kind === 'squash') this.squashPest(p.pest);
+      } else if (!target) {
+        input.pending = null;
       }
     }
 
-    // E: harvest a ripe crop, or plant the next seed in an empty bed.
-    if (input.action) {
-      const bedIndex = nearBed();
-      if (bedIndex >= 0) {
-        const bed = state.beds[bedIndex];
-        if (bed.crop && isRipe(bed.crop)) {
-          state.harvested += 1;
-          state.combo += 1;
-          state.multiplier = Math.min(CROP.maxMultiplier, 1 + Math.floor(state.combo / CROP.comboStep));
-          state.score += CROP_KINDS[bed.crop.kind].points * state.multiplier;
-          state.seeds += 1;
-          burst(bedCenter(bedIndex), FIELD.soilY, '#ff9f43', 14, 200);
-          bed.crop = null;
-          events |= EVENT_HARVEST;
-        } else if (!bed.crop && state.seeds > 0) {
-          state.seeds -= 1;
-          bed.crop = { kind: state.nextKind, growth: 0, moisture: 0.6 };
-          state.nextKind = pick(rng, CROP_KIND_ORDER);
-          burst(bedCenter(bedIndex), FIELD.soilY + 20, '#7ed957', 8, 120);
-          events |= EVENT_PLANT;
-        }
+    // Walking over a ripe crop harvests it (nearly standing on it).
+    for (const bed of this.beds) {
+      if (bed.crop && !bed.crop.withered && stageOf(bed.crop) === 'ripe') {
+        if (dist(g.x, g.y, bed.x, bed.y) < 24) this.harvestBed(bed);
       }
     }
 
-    // Crops grow while their soil is moist; winter grows half as fast.
-    const winter = state.season === 'Winter';
-    for (const bed of state.beds) {
-      if (!bed.crop) continue;
-      const kind = CROP_KINDS[bed.crop.kind];
-      bed.crop.moisture = Math.max(0, bed.crop.moisture - CROP.dryRate * dt);
-      if (bed.crop.moisture > 0.3) {
-        bed.crop.growth = Math.min(
-          kind.ripeAt,
-          bed.crop.growth + kind.growthRate * (winter ? 0.5 : 1) * dt,
-        );
-      }
+    // Pests.
+    this.spawnTimer -= dt;
+    const interval = this.endMode ? 2.2 : Math.max(2.6, 4.6 - this.day * 0.5);
+    if (this.spawnTimer <= 0) {
+      this.spawnTimer = interval;
+      this.spawnPest();
+    }
+    for (const pest of this.pests.slice()) {
+      if (this.state !== 'playing') break;
+      this.updatePest(pest, dt);
     }
 
-    // A seed packet arrives now and then.
-    state.seedTimer -= dt;
-    if (state.seedTimer <= 0) {
-      state.seeds += 1;
-      state.seedTimer = SEED_INTERVAL;
-    }
-
-    // Pests crawl in from the edges toward a bed with a crop.
-    state.pestTimer -= dt;
-    if (state.pestTimer <= 0) {
-      for (const pest of state.pests) {
-        if (pest.active) continue;
-        const withCrops = state.beds.map((b, i) => (b.crop ? i : -1)).filter((i) => i >= 0);
-        pest.target = withCrops.length > 0
-          ? withCrops[Math.floor(rng() * withCrops.length)]
-          : Math.floor(rng() * BEDS);
-        const fromLeft = rng() < 0.5;
-        pest.x = fromLeft ? -30 : FIELD.width + 30;
-        pest.y = FIELD.soilY + 44;
-        pest.speed = PEST.speed + (state.day - 1) * PEST.speedPerDay;
-        pest.active = true;
-        break;
-      }
-      const gap = Math.max(PEST.minInterval, PEST.interval * Math.pow(PEST.intervalScale, state.day - 1));
-      state.pestTimer = gap * range(rng, 0.8, 1.2);
-    }
-
-    // Blight spores drift down onto a random bed.
-    state.sporeTimer -= dt;
-    if (state.sporeTimer <= 0) {
-      for (const spore of state.spores) {
-        if (spore.active) continue;
-        spore.target = Math.floor(rng() * BEDS);
-        spore.x = bedCenter(spore.target) + range(rng, -40, 40);
-        spore.y = -SPORE.size;
-        spore.speed = SPORE.speed;
-        spore.drift = range(rng, -14, 14);
-        spore.active = true;
-        break;
-      }
-      const gap = Math.max(SPORE.minInterval, SPORE.interval * Math.pow(SPORE.intervalScale, state.day - 1));
-      state.sporeTimer = gap * range(rng, 0.8, 1.2);
-    }
-
-    // Pests: crawl, eat, or get squashed underfoot.
-    for (const pest of state.pests) {
-      if (!pest.active) continue;
-      const targetX = bedCenter(pest.target);
-      const dir = targetX > pest.x ? 1 : -1;
-      pest.x += dir * pest.speed * dt;
-      if (Math.abs(pest.x - targetX) < 12) {
-        pest.active = false;
-        const bed = state.beds[pest.target];
-        if (bed.crop) {
-          bed.crop.growth -= CROP.pestDamage;
-          burst(targetX, FIELD.soilY + 30, '#8d6e63', 10, 150);
-          if (bed.crop.growth <= 0) events = wither(pest.target, events);
-        }
-        continue;
-      }
-      const gx = g.x + g.width / 2;
-      const gy = g.y + g.height / 2;
-      if (Math.abs(pest.x - gx) < 42 && Math.abs(pest.y - gy) < 52 && g.invulnerable <= 0) {
-        pest.active = false;
-        state.squashed += 1;
-        state.score += PEST.squashPoints;
-        g.invulnerable = GARDENER.invulnerable;
-        burst(pest.x, pest.y, '#bcaaa4', 10, 160);
-        events |= EVENT_SQUASH;
+    // The day clock.
+    this.dayTime += dt;
+    if (this.dayTime >= DAY_SECONDS) {
+      if (this.day >= TOTAL_DAYS) {
+        this.gameOver('season');
+      } else {
+        this.dawn();
       }
     }
-
-    // Spores: fall, then blight the bed they land on.
-    for (const spore of state.spores) {
-      if (!spore.active) continue;
-      spore.y += spore.speed * dt;
-      spore.x += spore.drift * dt;
-      if (spore.y >= FIELD.soilY + 24) {
-        spore.active = false;
-        const bed = state.beds[spore.target];
-        burst(spore.x, FIELD.soilY + 24, '#b388eb', 10, 140);
-        if (bed.crop) {
-          bed.crop.growth -= CROP.sporeDamage;
-          if (bed.crop.growth <= 0) events = wither(spore.target, events);
-        }
-      }
-    }
-
-    // Particles.
-    for (let i = state.particles.length - 1; i >= 0; i -= 1) {
-      const pt = state.particles[i];
-      pt.life -= dt;
-      if (pt.life <= 0) {
-        state.particles.splice(i, 1);
-        continue;
-      }
-      pt.x += pt.vx * dt;
-      pt.y += pt.vy * dt;
-      pt.vy += 260 * dt;
-    }
-
-    return events;
   }
-
-  reset(seed);
-  return { state, reset, step };
 }
