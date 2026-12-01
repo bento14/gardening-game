@@ -1,135 +1,138 @@
-// The screenshot scenes behind ?shot=start|play|end. Each one plays the real
-// rules forward from a fresh world for a fixed number of steps, steered by a
-// simple autopilot, so the frame is what a short game really looks like and
-// the same seed always gives the same frame.
+// The three deterministic screenshot scenes behind ?shot=start|play|end&seed=N.
+// Each scene replays the real rules with a seeded RNG, so the same seed always
+// gives the same frame. The play and end scenes fast-forward the simulation
+// instead of waiting in real time: the state on screen is exactly what the
+// autopilot reached by playing.
+import { CROP_ORDER } from './crops.js';
+import { stageOf } from './crops.js';
 
-import { FIELD, STEP, bedCenter } from './config.js';
-import { EVENT_OVER, isRipe } from './world.js';
-import { SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
+const STEP = 1 / 60;
 
-const START_SECONDS = 5;
-const PLAY_SECONDS = 26;
-const END_LIMIT_SECONDS = 600;
-
-/**
- * The autopilot's priorities: squash a pest that is close, harvest a ripe
- * crop, plant in an empty bed, water the thirstiest crop, then tend the
- * slowest one. The end scene's pilot walks to a far corner and stands
- * there doing nothing, so pests and blight wither the garden, as a
- * distracted player's would.
- */
-function autopilot(state, lazy) {
-  const g = state.gardener;
-  const cx = g.x + g.width / 2;
-  const gy = g.y + g.height / 2;
-  const move = { x: 0, y: 0, water: false, action: false, mouseX: null };
-
-  function goTo(targetX, targetY) {
-    move.x = targetX > cx + 12 ? 1 : targetX < cx - 12 ? -1 : 0;
-    move.y = targetY > gy + 12 ? 1 : targetY < gy - 12 ? -1 : 0;
-  }
-  function near(targetX) {
-    return Math.abs(targetX - cx) < 30;
-  }
-
-  if (lazy) {
-    goTo(70, 450);
-    return move;
-  }
-
-  {
-    let nearestPest = null;
-    let nearestDist = 130;
-    for (const pest of state.pests) {
-      if (!pest.active) continue;
-      const d = Math.hypot(pest.x - cx, pest.y - gy);
-      if (d < nearestDist) {
-        nearestDist = d;
-        nearestPest = pest;
-      }
-    }
-    if (nearestPest) {
-      goTo(nearestPest.x, nearestPest.y);
-      return move;
-    }
-  }
-
-  for (let i = 0; i < state.beds.length; i += 1) {
-    const crop = state.beds[i].crop;
-    if (crop && isRipe(crop)) {
-      const targetX = bedCenter(i);
-      goTo(targetX, 600);
-      if (near(targetX)) move.action = true;
-      return move;
-    }
-  }
-
-  if (state.seeds > 2) {
-    for (let i = 0; i < state.beds.length; i += 1) {
-      if (!state.beds[i].crop) {
-        const targetX = bedCenter(i);
-        goTo(targetX, 600);
-        if (near(targetX)) move.action = true;
-        return move;
-      }
-    }
-  }
-
-  {
-    let thirsty = -1;
-    let lowestMoisture = 0.6;
-    for (let i = 0; i < state.beds.length; i += 1) {
-      const crop = state.beds[i].crop;
-      if (crop && !isRipe(crop) && crop.moisture < lowestMoisture) {
-        lowestMoisture = crop.moisture;
-        thirsty = i;
-      }
-    }
-    if (thirsty >= 0) {
-      const targetX = bedCenter(thirsty);
-      goTo(targetX, 600);
-      if (Math.abs(targetX - cx) < 80) move.water = true;
-      return move;
-    }
-  }
-
-  // Otherwise tend the slowest-growing crop.
-  let slowest = -1;
-  let lowestGrowth = 101;
-  for (let i = 0; i < state.beds.length; i += 1) {
-    const crop = state.beds[i].crop;
-    if (crop && crop.growth < lowestGrowth) {
-      lowestGrowth = crop.growth;
-      slowest = i;
-    }
-  }
-  if (slowest >= 0) {
-    const targetX = bedCenter(slowest);
-    goTo(targetX, 600);
-    if (Math.abs(targetX - cx) < 80) move.water = true;
-    return move;
-  }
-  goTo(FIELD.width / 2, 600);
-  return move;
+function dist(ax, ay, bx, by) {
+  return Math.hypot(ax - bx, ay - by);
 }
 
-/**
- * Set `world` to the named scene (start, play or end; any other name is
- * start) and return the screen to draw over it.
- */
-export function stageShot(name, world) {
-  world.reset();
-  if (name !== 'play' && name !== 'end') {
-    for (let i = 0; i < START_SECONDS / STEP; i += 1) {
-      world.step(STEP, autopilot(world.state, false));
+// Drive the gardener toward a bed, then do the action once close enough.
+function workBed(world, bed, action) {
+  const g = world.gardener;
+  g.tx = bed.x;
+  g.ty = bed.y + 30;
+  if (dist(g.x, g.y, bed.x, bed.y) < 90) {
+    if (action === 'plant') world.plantAt(bed);
+    else if (action === 'water') world.waterBed(bed);
+    else if (action === 'harvest') world.harvestBed(bed);
+  }
+}
+
+// Drive the gardener toward a pest, then squash it once close enough.
+function workPest(world, pest) {
+  const g = world.gardener;
+  g.tx = pest.x;
+  g.ty = pest.y;
+  if (dist(g.x, g.y, pest.x, pest.y) < 40) world.squashPest(pest);
+}
+
+// When the autopilot last planted and last watered: it paces itself so the
+// garden stays full of growing crops instead of being harvested bare, and so
+// watering takes real time — one watering per visit, not one per frame.
+// plantCount rotates the planting across the beds so every crop gets a turn.
+let lastPlantAt = -99;
+let lastWaterAt = -99;
+let plantCount = 0;
+
+// The busy autopilot: defend crops from chewing beetles, harvest ripe crops,
+// water thirsty ones, plant the rest.
+function autopilotPlay(world) {
+  const g = world.gardener;
+  // A beetle at a planted crop is about to chew it: chase it off first.
+  const threat = world.pests.find((p) =>
+    world.beds.some((b) => b.crop && !b.crop.withered && dist(p.x, p.y, b.x, b.y) < 130),
+  );
+  if (threat) {
+    workPest(world, threat);
+    return;
+  }
+  const ripe = world.beds.find(
+    (b) =>
+      b.crop &&
+      !b.crop.withered &&
+      stageOf(b.crop) === 'ripe' &&
+      // Let a ripe crop stand a few seconds before picking it, so the garden
+      // is never harvested bare the moment something ripens.
+      world.time - (b.crop.ripeAt ?? 0) > 5,
+  );
+  if (ripe) {
+    workBed(world, ripe, 'harvest');
+    return;
+  }
+  const thirsty = world.beds.find(
+    (b) => b.crop && !b.crop.withered && stageOf(b.crop) !== 'ripe',
+  );
+  if (thirsty) {
+    // Walk to the crop and water it once, then come back later: a watering
+    // takes a moment, like a real player raising the can.
+    g.tx = thirsty.x;
+    g.ty = thirsty.y + 30;
+    if (dist(g.x, g.y, thirsty.x, thirsty.y) < 90 && world.time - lastWaterAt >= 1.2) {
+      if (world.waterBed(thirsty)) lastWaterAt = world.time;
     }
-    return { screen: SCREEN_TITLE };
+    return;
   }
-  const limit = name === 'end' ? END_LIMIT_SECONDS : PLAY_SECONDS;
-  const lazy = name === 'end';
-  for (let i = 0; i < limit / STEP; i += 1) {
-    const events = world.step(STEP, autopilot(world.state, lazy));
-    if (events & EVENT_OVER) break;
+  const emptyBeds = world.beds.filter((b) => !b.crop);
+  if (emptyBeds.length > 0) {
+    // Rotate across the empty beds so the garden grows a mix, not one crop.
+    const bed = emptyBeds[plantCount % emptyBeds.length];
+    const idx = world.beds.indexOf(bed);
+    const wanted = CROP_ORDER[idx % CROP_ORDER.length];
+    world.selected = world.seeds[wanted] > 0 ? wanted : CROP_ORDER.find((t) => world.seeds[t] > 0) ?? 'radish';
+    // Walk to the bed and wait there; plant once the pacing gap has passed.
+    g.tx = bed.x;
+    g.ty = bed.y + 30;
+    if (dist(g.x, g.y, bed.x, bed.y) < 90 && world.time - lastPlantAt >= 3.5) {
+      if (world.plantAt(bed)) {
+        lastPlantAt = world.time;
+        plantCount++;
+      }
+    }
+    return;
   }
-  return { screen: world.state.lives === 0 ? SCREEN_OVER : SCREEN_PLAY };
+  // Nothing to do: stroll to the middle of the garden.
+  g.tx = 640;
+  g.ty = 330;
+}
+
+// The lazy autopilot: stand still and let the beetles come.
+function autopilotLazy(world) {
+  world.gardener.tx = world.gardener.x;
+  world.gardener.ty = world.gardener.y;
+}
+
+function fastForward(world, seconds, drive, stopWhen) {
+  const input = { left: false, right: false, up: false, down: false, pending: null };
+  const steps = Math.ceil(seconds / STEP);
+  for (let i = 0; i < steps; i++) {
+    if (stopWhen && stopWhen(world)) break;
+    drive(world);
+    world.update(STEP, input);
+    if (world.state === 'over') break;
+  }
+}
+
+// Run one shot scene on a fresh world. Returns nothing; the caller renders.
+export function runShot(world, mode) {
+  lastPlantAt = -99;
+  lastWaterAt = -99;
+  plantCount = 0;
+  if (mode === 'start') {
+    world.reset(true);
+    return;
+  }
+  world.reset(false);
+  world.start();
+  if (mode === 'play') {
+    fastForward(world, 26, autopilotPlay);
+  } else if (mode === 'end') {
+    world.endMode = true;
+    fastForward(world, 900, autopilotLazy, (w) => w.state === 'over');
+  }
 }
