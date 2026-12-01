@@ -1,29 +1,14 @@
-// Sprout Keeper — everything the player sees, drawn on one canvas.
-// The playfield is a fixed 1280x720 logical area; the canvas scales to fit
-// the window, so the game looks the same at any window size.
+// Everything the player sees: the garden, the crops at every stage, the
+// gardener with a watering can in hand, the beetles, the HUD (hearts, score,
+// season calendar, seed inventory with next-seed preview), the title screen
+// and the game-over screen. Plain canvas 2D, no images, no fonts from the net.
+import { BED_H, BED_W, COLS, PLOT, ROWS, TOTAL_DAYS, VIEW_H, VIEW_W, seasonOf } from './world.js';
+import { CROPS, CROP_ORDER, stageOf } from './crops.js';
 
-import {
-  BED, BEDS, CROP_KINDS, FIELD, GARDENER, LIVES, PALETTE, bedCenter,
-} from './config.js';
-import { isRipe, stageOf } from './world.js';
-
-export const SCREEN_TITLE = 'title';
-export const SCREEN_PLAY = 'play';
-export const SCREEN_OVER = 'over';
-export const SCREEN_PAUSED = 'paused';
-
-/** Sky and hill colours per season. */
-const SEASON_SKY = {
-  Spring: ['#2e7d5b', '#79bfa0'],
-  Summer: ['#2568a0', '#6fb7dd'],
-  Autumn: ['#a35a24', '#dd9455'],
-  Winter: ['#54687e', '#93a9bc'],
-};
-const SEASON_HILL = {
-  Spring: '#4c9a6c',
-  Summer: '#3f8f4f',
-  Autumn: '#b5722e',
-  Winter: '#7d8ea0',
+const SEASON_GRASS = {
+  Spring: ['#7ec850', '#6db844'],
+  Summer: ['#69b83e', '#57a832'],
+  Autumn: ['#a8a04a', '#93883c'],
 };
 
 function roundRect(ctx, x, y, w, h, r) {
@@ -36,469 +21,549 @@ function roundRect(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-function drawHeart(ctx, x, y, size, filled) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.scale(size / 16, size / 16);
+function heartPath(ctx, x, y, s) {
   ctx.beginPath();
-  ctx.moveTo(8, 14);
-  ctx.bezierCurveTo(0, 8, 0, 3, 4, 3);
-  ctx.bezierCurveTo(6, 3, 8, 5, 8, 6);
-  ctx.bezierCurveTo(8, 5, 10, 3, 12, 3);
-  ctx.bezierCurveTo(16, 3, 16, 8, 8, 14);
+  ctx.moveTo(x, y + s * 0.9);
+  ctx.bezierCurveTo(x - s * 1.2, y + s * 0.1, x - s * 0.7, y - s * 0.9, x, y - s * 0.2);
+  ctx.bezierCurveTo(x + s * 0.7, y - s * 0.9, x + s * 1.2, y + s * 0.1, x, y + s * 0.9);
   ctx.closePath();
-  ctx.fillStyle = filled ? PALETTE.heart : PALETTE.heartEmpty;
-  ctx.fill();
-  ctx.restore();
 }
 
-function drawLeaf(ctx, x, y, angle, len) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.rotate(angle);
-  ctx.fillStyle = PALETTE.leaf;
-  ctx.beginPath();
-  ctx.ellipse(len / 2, 0, len / 2, len / 4.5, 0, 0, Math.PI * 2);
+function drawHeart(ctx, x, y, s, filled) {
+  heartPath(ctx, x, y, s);
+  ctx.fillStyle = filled ? '#e2453c' : 'rgba(0,0,0,0.25)';
   ctx.fill();
-  ctx.restore();
-}
-
-/** The ripe fruit or flower of each crop kind, drawn at (0, -h) on the stem. */
-function drawRipeCrop(ctx, kind, h, t, x) {
-  if (kind === 'radish') {
-    // A red bulb half out of the soil, with a green top.
-    ctx.fillStyle = '#e63946';
-    ctx.beginPath();
-    ctx.ellipse(0, -10, 13, 12, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#f4f1e8';
-    ctx.beginPath();
-    ctx.ellipse(-4, -12, 3, 5, -0.4, 0, Math.PI * 2);
-    ctx.fill();
-    drawLeaf(ctx, 0, -h - 2, -0.6, 18);
-    drawLeaf(ctx, 0, -h - 2, 0.6, 18);
-    return;
-  }
-  if (kind === 'sunflower') {
-    // A yellow flower head with a brown centre.
-    ctx.fillStyle = '#ffd166';
-    for (let i = 0; i < 8; i += 1) {
-      const a = (i / 8) * Math.PI * 2;
-      ctx.beginPath();
-      ctx.ellipse(Math.cos(a) * 14, -h - 8 + Math.sin(a) * 14, 8, 4, a, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.fillStyle = '#7b4a21';
-    ctx.beginPath();
-    ctx.arc(0, -h - 8, 11, 0, Math.PI * 2);
-    ctx.fill();
-    return;
-  }
-  // Pumpkin: a glowing orange fruit with a sparkle.
-  const glow = ctx.createRadialGradient(0, -14, 2, 0, -14, 34);
-  glow.addColorStop(0, 'rgba(255, 159, 67, 0.5)');
-  glow.addColorStop(1, 'rgba(255, 159, 67, 0)');
-  ctx.fillStyle = glow;
-  ctx.beginPath();
-  ctx.arc(0, -14, 34, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = PALETTE.ripe;
-  ctx.beginPath();
-  ctx.ellipse(0, -12, 17, 14, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = '#d97b1e';
+  ctx.strokeStyle = 'rgba(0,0,0,0.35)';
   ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(0, -26);
-  ctx.quadraticCurveTo(3, -18, 0, -10);
-  ctx.quadraticCurveTo(-3, -18, 0, -26);
   ctx.stroke();
-  ctx.fillStyle = '#fff';
-  const tw = 0.5 + 0.5 * Math.sin(t * 4 + x);
-  ctx.globalAlpha = tw;
-  ctx.font = '16px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText('✦', 16, -30);
-  ctx.globalAlpha = 1;
 }
 
-/** One crop at its growth stage, rooted at (x, soilY). */
-function drawCrop(ctx, x, soilY, crop, t) {
+// A seed packet icon: a little pouch with the crop's colour dot.
+function drawSeedIcon(ctx, x, y, s, type) {
+  const def = CROPS[type];
+  ctx.fillStyle = '#f7ead0';
+  ctx.strokeStyle = '#8a6d3b';
+  ctx.lineWidth = 2;
+  roundRect(ctx, x - s / 2, y - s / 2, s, s, 5);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = def.ripe;
+  ctx.beginPath();
+  ctx.arc(x, y - 2, s * 0.22, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = def.leaf;
+  ctx.beginPath();
+  ctx.moveTo(x, y - s * 0.22);
+  ctx.lineTo(x - 4, y - s * 0.38);
+  ctx.lineTo(x + 4, y - s * 0.38);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#5a4632';
+  ctx.font = `bold ${Math.round(s * 0.26)}px sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(def.short, x, y + s * 0.28);
+}
+
+function drawCrop(ctx, bed, time) {
+  const crop = bed.crop;
+  const { x, y } = bed;
   const stage = stageOf(crop);
-  const sway = Math.sin(t * 1.6 + x * 0.05) * 0.06;
-  if (stage === 1) {
-    // Seeds: three dots in the soil.
-    ctx.fillStyle = '#e8d8a0';
-    for (const dx of [-14, 0, 14]) {
-      ctx.beginPath();
-      ctx.arc(x + dx, soilY - 4, 3.5, 0, Math.PI * 2);
-      ctx.fill();
-    }
+  const sway = Math.sin(time * 1.6 + bed.col * 0.9 + bed.row * 0.5) * (stage === 'ripe' ? 2 : 1);
+  if (crop.withered) {
+    ctx.strokeStyle = '#8a6d3b';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(x - 12, y + 8);
+    ctx.quadraticCurveTo(x - 16, y - 14, x - 6, y - 22);
+    ctx.moveTo(x + 10, y + 8);
+    ctx.quadraticCurveTo(x + 14, y - 10, x + 4, y - 20);
+    ctx.stroke();
+    ctx.fillStyle = '#b08954';
+    ctx.font = 'bold 13px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('withered', x, y + 26);
     return;
   }
-  const h = stage === 2 ? 20 : stage === 3 ? 36 : stage === 4 ? 48 : 52;
-  ctx.save();
-  ctx.translate(x, soilY);
-  ctx.rotate(sway);
-  // Stem.
-  ctx.strokeStyle = PALETTE.stem;
+  const def = crop.def;
+  if (stage === 'seed') {
+    ctx.fillStyle = def.seed;
+    ctx.beginPath();
+    ctx.ellipse(x, y + 4, 6, 4, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#5a4632';
+    ctx.font = '11px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('seed', x, y + 24);
+    return;
+  }
+  // Stem and leaves, taller as the crop grows.
+  const height = stage === 'sprout' ? 16 : stage === 'growing' ? 30 : 38;
+  ctx.strokeStyle = def.leaf;
   ctx.lineWidth = 4;
   ctx.beginPath();
-  ctx.moveTo(0, 0);
-  ctx.quadraticCurveTo(4, -h * 0.6, 0, -h);
+  ctx.moveTo(x, y + 10);
+  ctx.quadraticCurveTo(x + sway, y - height / 2, x + sway, y - height);
   ctx.stroke();
-  if (stage === 2) {
-    drawLeaf(ctx, 0, -h * 0.55, -0.7, 16);
-    drawLeaf(ctx, 0, -h * 0.55, 0.7, 16);
+  ctx.fillStyle = def.leaf;
+  for (const side of [-1, 1]) {
+    ctx.beginPath();
+    ctx.ellipse(x + side * 12, y - height * 0.45, 11, 5, side * 0.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  if (stage === 'sprout') {
+    ctx.fillStyle = def.sprout;
+    ctx.beginPath();
+    ctx.arc(x + sway, y - height - 4, 6, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (stage === 'growing') {
+    ctx.fillStyle = def.sprout;
+    ctx.beginPath();
+    ctx.arc(x + sway, y - height - 4, 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = def.ripe;
+    ctx.beginPath();
+    ctx.arc(x + sway, y - height - 4, 4, 0, Math.PI * 2);
+    ctx.fill();
   } else {
-    drawLeaf(ctx, 0, -h * 0.35, -0.8, 22);
-    drawLeaf(ctx, 0, -h * 0.5, 0.8, 22);
-    drawLeaf(ctx, 0, -h * 0.7, -0.5, 18);
-    drawLeaf(ctx, 0, -h * 0.7, 0.5, 18);
-  }
-  if (stage === 4) {
-    // A bud about to open.
-    ctx.fillStyle = PALETTE.flower;
-    ctx.beginPath();
-    ctx.arc(0, -h - 6, 8, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#ffd166';
-    ctx.beginPath();
-    ctx.arc(0, -h - 6, 3.5, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  if (stage === 5) drawRipeCrop(ctx, crop.kind, h, t, x);
-  ctx.restore();
-}
-
-function drawGardener(ctx, state, t) {
-  const g = state.gardener;
-  if (g.invulnerable > 0 && Math.floor(t * 12) % 2 === 0) return; // blink while invulnerable
-  const cx = g.x + g.width / 2;
-  const feet = g.y + g.height;
-  const bob = Math.sin(t * 6) * 1.5;
-  ctx.save();
-  ctx.translate(cx, feet + bob);
-  ctx.scale(g.facing, 1);
-  // Legs.
-  ctx.strokeStyle = '#5b4636';
-  ctx.lineWidth = 7;
-  ctx.beginPath();
-  ctx.moveTo(-8, -26);
-  ctx.lineTo(-10, 0);
-  ctx.moveTo(8, -26);
-  ctx.lineTo(10, 0);
-  ctx.stroke();
-  // Overalls.
-  ctx.fillStyle = '#3f6fb5';
-  roundRect(ctx, -16, -58, 32, 34, 8);
-  ctx.fill();
-  // Shirt sleeves and arms; the right arm holds the watering can.
-  ctx.strokeStyle = '#e8e0c8';
-  ctx.lineWidth = 8;
-  ctx.beginPath();
-  ctx.moveTo(-14, -52);
-  ctx.lineTo(-24, -34);
-  ctx.moveTo(14, -52);
-  ctx.lineTo(26, -36);
-  ctx.stroke();
-  // Head and straw hat.
-  ctx.fillStyle = '#f2c9a0';
-  ctx.beginPath();
-  ctx.arc(0, -66, 12, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#e8c96a';
-  ctx.beginPath();
-  ctx.ellipse(0, -74, 22, 6, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.beginPath();
-  ctx.arc(0, -76, 11, Math.PI, 0);
-  ctx.fill();
-  // Watering can in hand.
-  ctx.fillStyle = '#7fb3d5';
-  roundRect(ctx, 20, -44, 22, 16, 4);
-  ctx.fill();
-  ctx.strokeStyle = '#5a8aa8';
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.moveTo(42, -40);
-  ctx.lineTo(54, -30);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.moveTo(20, -44);
-  ctx.quadraticCurveTo(12, -40, 16, -30);
-  ctx.stroke();
-  // Droplets while watering.
-  if (g.watering) {
-    ctx.fillStyle = '#7fe7ff';
-    for (let i = 0; i < 5; i += 1) {
-      const fall = ((t * 90 + i * 14) % 56);
+    // Ripe: each crop's own unmistakable art.
+    if (crop.type === 'radish') {
+      ctx.fillStyle = def.ripe;
       ctx.beginPath();
-      ctx.arc(56 + i * 3, -26 + fall, 2.5, 0, Math.PI * 2);
+      ctx.arc(x + sway, y - 16, 15, 0, Math.PI * 2);
       ctx.fill();
+      ctx.fillStyle = def.ripeDark;
+      ctx.beginPath();
+      ctx.arc(x + sway - 5, y - 20, 4, 0, Math.PI * 2);
+      ctx.arc(x + sway + 5, y - 12, 3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.5)';
+      ctx.beginPath();
+      ctx.arc(x + sway - 6, y - 22, 3, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (crop.type === 'sunflower') {
+      ctx.fillStyle = def.ripe;
+      for (let i = 0; i < 10; i++) {
+        const a = (i / 10) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.ellipse(
+          x + sway + Math.cos(a) * 15,
+          y - height - 2 + Math.sin(a) * 15,
+          8,
+          4,
+          a,
+          0,
+          Math.PI * 2,
+        );
+        ctx.fill();
+      }
+      ctx.fillStyle = '#6b4a2f';
+      ctx.beginPath();
+      ctx.arc(x + sway, y - height - 2, 11, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#3d2b1a';
+      for (let i = 0; i < 5; i++) {
+        const a = (i / 5) * Math.PI * 2 + 0.4;
+        ctx.beginPath();
+        ctx.arc(x + sway + Math.cos(a) * 5, y - height - 2 + Math.sin(a) * 5, 1.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else {
+      // Pumpkin: a glowing ribbed gourd.
+      ctx.save();
+      ctx.shadowColor = '#ffb347';
+      ctx.shadowBlur = 18;
+      ctx.fillStyle = def.ripe;
+      ctx.beginPath();
+      ctx.ellipse(x + sway, y - 14, 19, 15, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      ctx.strokeStyle = def.ripeDark;
+      ctx.lineWidth = 2;
+      for (const off of [-9, 0, 9]) {
+        ctx.beginPath();
+        ctx.ellipse(x + sway + off * 0.4, y - 14, 5, 14, 0, -Math.PI / 2, Math.PI / 2);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = def.leaf;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(x + sway, y - 28);
+      ctx.quadraticCurveTo(x + sway + 4, y - 34, x + sway + 8, y - 32);
+      ctx.stroke();
     }
+    ctx.fillStyle = '#fff8d6';
+    ctx.font = 'bold 12px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('RIPE!', x, y - height - 26);
   }
-  ctx.restore();
+  // Water drops: filled for each watering given, hollow for the rest.
+  for (let i = 0; i < def.waterings; i++) {
+    const dx = x - ((def.waterings - 1) * 14) / 2 + i * 14;
+    const dy = y + 34;
+    ctx.beginPath();
+    ctx.arc(dx, dy, 5, 0, Math.PI * 2);
+    ctx.fillStyle = i < crop.water ? '#4aa8e0' : 'rgba(255,255,255,0.35)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,0.3)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
 }
 
-function drawPest(ctx, pest, t) {
-  const wiggle = Math.sin(t * 10 + pest.x * 0.1) * 2;
+function drawBed(ctx, bed, time) {
+  const { x, y } = bed;
+  ctx.fillStyle = '#6b4a2f';
+  roundRect(ctx, x - BED_W / 2, y - BED_H / 2, BED_W, BED_H, 10);
+  ctx.fill();
+  ctx.fillStyle = '#7d5a38';
+  roundRect(ctx, x - BED_W / 2 + 5, y - BED_H / 2 + 5, BED_W - 10, BED_H - 10, 8);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(0,0,0,0.18)';
+  ctx.lineWidth = 3;
+  for (let i = 1; i <= 3; i++) {
+    const fy = y - BED_H / 2 + (i * BED_H) / 4;
+    ctx.beginPath();
+    ctx.moveTo(x - BED_W / 2 + 12, fy);
+    ctx.lineTo(x + BED_W / 2 - 12, fy);
+    ctx.stroke();
+  }
+  if (bed.crop) drawCrop(ctx, bed, time);
+}
+
+function drawPest(ctx, pest, time) {
+  const wob = Math.sin(time * 12 + pest.wobble) * 2;
   ctx.save();
-  ctx.translate(pest.x, pest.y + wiggle);
-  ctx.fillStyle = PALETTE.pest;
+  ctx.translate(pest.x, pest.y + wob * 0.3);
+  ctx.fillStyle = '#2b2118';
   ctx.beginPath();
   ctx.ellipse(0, 0, 13, 9, 0, 0, Math.PI * 2);
   ctx.fill();
+  ctx.fillStyle = '#4a2f1d';
   ctx.beginPath();
-  ctx.arc(13, -2, 6, 0, Math.PI * 2);
+  ctx.arc(11, 0, 6, 0, Math.PI * 2);
   ctx.fill();
-  ctx.strokeStyle = '#5d4037';
+  ctx.strokeStyle = '#2b2118';
   ctx.lineWidth = 2;
-  for (const dy of [-6, 0, 6]) {
-    ctx.beginPath();
-    ctx.moveTo(-4, dy * 0.7);
-    ctx.lineTo(-12, dy - 6);
-    ctx.moveTo(4, dy * 0.7);
-    ctx.lineTo(12, dy - 6);
-    ctx.stroke();
-  }
-  ctx.strokeStyle = '#5d4037';
-  ctx.beginPath();
-  ctx.moveTo(16, -6);
-  ctx.quadraticCurveTo(20, -12, 24, -10);
-  ctx.moveTo(16, -6);
-  ctx.quadraticCurveTo(18, -13, 14, -14);
-  ctx.stroke();
-  ctx.restore();
-}
-
-function drawSpore(ctx, spore, t) {
-  const pulse = 1 + Math.sin(t * 6 + spore.x) * 0.12;
-  ctx.save();
-  ctx.translate(spore.x, spore.y);
-  ctx.scale(pulse, pulse);
-  const glow = ctx.createRadialGradient(0, 0, 1, 0, 0, 22);
-  glow.addColorStop(0, 'rgba(179, 136, 235, 0.55)');
-  glow.addColorStop(1, 'rgba(179, 136, 235, 0)');
-  ctx.fillStyle = glow;
-  ctx.beginPath();
-  ctx.arc(0, 0, 22, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = PALETTE.spore;
-  ctx.beginPath();
-  ctx.arc(0, 0, 10, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#7e57c2';
-  for (let i = 0; i < 6; i += 1) {
-    const a = (i / 6) * Math.PI * 2;
-    ctx.beginPath();
-    ctx.arc(Math.cos(a) * 7, Math.sin(a) * 7, 2.5, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.restore();
-}
-
-function drawHud(ctx, state) {
-  ctx.textBaseline = 'alphabetic';
-  // Garden hearts, top left.
-  for (let i = 0; i < LIVES; i += 1) {
-    drawHeart(ctx, 28 + i * 34, 26, 22, i < state.lives);
-  }
-  ctx.fillStyle = PALETTE.muted;
-  ctx.font = '600 15px system-ui, sans-serif';
-  ctx.textAlign = 'left';
-  ctx.fillText('GARDEN', 28, 62);
-
-  // Score, top centre.
-  ctx.fillStyle = PALETTE.text;
-  ctx.font = '800 40px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText(String(state.score), FIELD.width / 2, 52);
-  ctx.fillStyle = PALETTE.muted;
-  ctx.font = '600 14px system-ui, sans-serif';
-  ctx.fillText('SCORE', FIELD.width / 2, 74);
-  if (state.combo >= 2) {
-    ctx.fillStyle = PALETTE.accent;
-    ctx.font = '800 18px system-ui, sans-serif';
-    ctx.fillText(`COMBO x${state.multiplier}  ·  ${state.combo} harvests in a row`, FIELD.width / 2, 100);
-  }
-
-  // Season calendar, top right: season, day, and the three days of the season.
-  const dayInSeason = ((state.day - 1) % 3) + 1;
-  ctx.textAlign = 'right';
-  ctx.fillStyle = PALETTE.text;
-  ctx.font = '800 26px system-ui, sans-serif';
-  ctx.fillText(`${state.season}`, FIELD.width - 28, 40);
-  ctx.fillStyle = PALETTE.muted;
-  ctx.font = '600 15px system-ui, sans-serif';
-  ctx.fillText(`Day ${state.day}`, FIELD.width - 28, 62);
-  for (let i = 0; i < 3; i += 1) {
-    const x = FIELD.width - 28 - (2 - i) * 34;
-    const y = 72;
-    ctx.fillStyle = i + 1 === dayInSeason ? PALETTE.accent : '#2c3550';
-    roundRect(ctx, x - 13, y, 26, 22, 5);
-    ctx.fill();
-    ctx.fillStyle = i + 1 === dayInSeason ? '#10241a' : PALETTE.muted;
-    ctx.font = '800 14px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(String(i + 1), x, y + 16);
-  }
-  ctx.textAlign = 'left';
-
-  // Inventory, bottom left: seeds, the next seed kind, and harvests.
-  const next = CROP_KINDS[state.nextKind];
-  ctx.fillStyle = PALETTE.text;
-  ctx.font = '700 17px system-ui, sans-serif';
-  ctx.fillText(
-    `Seeds ${state.seeds}  ·  Next: ${next.label} (+${next.points})  ·  Harvested ${state.harvested}`,
-    28, FIELD.height - 18,
-  );
-  // Controls, bottom right.
-  ctx.fillStyle = PALETTE.muted;
-  ctx.font = '600 15px system-ui, sans-serif';
-  ctx.textAlign = 'right';
-  ctx.fillText('SPACE water · E plant / harvest · walk into pests to squash them', FIELD.width - 28, FIELD.height - 18);
-  ctx.textAlign = 'left';
-}
-
-function drawTitle(ctx, state) {
-  ctx.fillStyle = 'rgba(10, 20, 12, 0.72)';
-  ctx.fillRect(0, 0, FIELD.width, FIELD.height);
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#ffe66d';
-  ctx.font = '800 84px system-ui, sans-serif';
-  ctx.fillText('SPROUT KEEPER', FIELD.width / 2, 250);
-  ctx.fillStyle = PALETTE.text;
-  ctx.font = '600 24px system-ui, sans-serif';
-  ctx.fillText('Water the crops. Harvest them ripe. Keep the pests off.', FIELD.width / 2, 300);
-  ctx.fillStyle = PALETTE.muted;
-  ctx.font = '500 20px system-ui, sans-serif';
-  ctx.fillText('Arrows or WASD to walk · mouse to glide · SPACE to water · E to plant or harvest', FIELD.width / 2, 340);
-  ctx.fillText('Radishes are quick, sunflowers steady, pumpkins slow but rich. Three withered crops end the run.', FIELD.width / 2, 372);
-  ctx.fillStyle = PALETTE.accent;
-  ctx.font = '800 26px system-ui, sans-serif';
-  ctx.fillText('Press ENTER or click to start', FIELD.width / 2, 440);
-}
-
-function drawOver(ctx, state, best) {
-  ctx.fillStyle = 'rgba(16, 26, 18, 0.72)';
-  ctx.fillRect(0, 0, FIELD.width, FIELD.height);
-  ctx.textAlign = 'center';
-  ctx.fillStyle = PALETTE.danger;
-  ctx.font = '800 72px system-ui, sans-serif';
-  ctx.fillText('THE GARDEN WITHERED', FIELD.width / 2, 250);
-  ctx.fillStyle = PALETTE.text;
-  ctx.font = '800 56px system-ui, sans-serif';
-  ctx.fillText(`FINAL SCORE  ${state.score}`, FIELD.width / 2, 340);
-  ctx.fillStyle = PALETTE.muted;
-  ctx.font = '600 22px system-ui, sans-serif';
-  ctx.fillText(`Day ${state.day} · ${state.harvested} crops harvested · best ${Math.max(best, state.score)}`, FIELD.width / 2, 388);
-  ctx.fillStyle = PALETTE.accent;
-  ctx.font = '800 26px system-ui, sans-serif';
-  ctx.fillText('Press ENTER or click to plant again', FIELD.width / 2, 452);
-}
-
-function drawPaused(ctx) {
-  ctx.fillStyle = 'rgba(16, 26, 18, 0.6)';
-  ctx.fillRect(0, 0, FIELD.width, FIELD.height);
-  ctx.textAlign = 'center';
-  ctx.fillStyle = PALETTE.text;
-  ctx.font = '800 56px system-ui, sans-serif';
-  ctx.fillText('PAUSED', FIELD.width / 2, 350);
-  ctx.fillStyle = PALETTE.muted;
-  ctx.font = '600 20px system-ui, sans-serif';
-  ctx.fillText('Press P to resume', FIELD.width / 2, 392);
-}
-
-export function makeRenderer(canvas) {
-  const ctx = canvas.getContext('2d');
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
-  canvas.width = FIELD.width * dpr;
-  canvas.height = FIELD.height * dpr;
-  ctx.scale(dpr, dpr);
-
-  function draw(state, screen, best, t) {
-    ctx.save();
-    if (state.shake > 0) {
-      ctx.translate((Math.random() - 0.5) * state.shake * 22, (Math.random() - 0.5) * state.shake * 22);
-    }
-    // Sky, by season.
-    const [skyTop, skyBottom] = SEASON_SKY[state.season];
-    const sky = ctx.createLinearGradient(0, 0, 0, FIELD.height);
-    sky.addColorStop(0, skyTop);
-    sky.addColorStop(1, skyBottom);
-    ctx.fillStyle = sky;
-    ctx.fillRect(-30, -30, FIELD.width + 60, FIELD.height + 60);
-    // Sun, top left below the hearts so it never sits behind the calendar.
-    ctx.fillStyle = 'rgba(255, 236, 160, 0.9)';
-    ctx.beginPath();
-    ctx.arc(170, 110, 30, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = 'rgba(255, 236, 160, 0.3)';
-    ctx.beginPath();
-    ctx.arc(170, 110, 46, 0, Math.PI * 2);
-    ctx.fill();
-    // Rolling hills.
-    ctx.fillStyle = SEASON_HILL[state.season];
-    ctx.beginPath();
-    ctx.moveTo(0, FIELD.soilY);
-    ctx.quadraticCurveTo(320, FIELD.soilY - 90, 640, FIELD.soilY - 30);
-    ctx.quadraticCurveTo(960, FIELD.soilY - 80, FIELD.width, FIELD.soilY - 20);
-    ctx.lineTo(FIELD.width, FIELD.soilY);
-    ctx.closePath();
-    ctx.fill();
-
-    // Soil strip and beds.
-    ctx.fillStyle = PALETTE.soilDark;
-    ctx.fillRect(0, FIELD.soilY, FIELD.width, FIELD.height - FIELD.soilY);
-    for (let i = 0; i < BEDS; i += 1) {
-      const cx = bedCenter(i);
-      const bx = cx - BED.width / 2;
-      const by = FIELD.soilY + 8;
-      const crop = state.beds[i].crop;
-      ctx.fillStyle = crop && crop.moisture > 0.3 ? '#5a3d26' : PALETTE.soil;
-      roundRect(ctx, bx, by, BED.width, BED.height, 10);
-      ctx.fill();
-      ctx.strokeStyle = PALETTE.soilLine;
-      ctx.lineWidth = 2;
-      ctx.stroke();
-      // Furrow lines.
-      ctx.strokeStyle = 'rgba(0, 0, 0, 0.25)';
-      ctx.lineWidth = 2;
-      for (const fy of [by + 28, by + 56, by + 84]) {
-        ctx.beginPath();
-        ctx.moveTo(bx + 10, fy);
-        ctx.lineTo(bx + BED.width - 10, fy);
-        ctx.stroke();
-      }
-      if (crop) drawCrop(ctx, cx, by + BED.height - 12, crop, t);
-    }
-
-    // Spores drift above the soil, pests crawl on it.
-    for (const spore of state.spores) {
-      if (spore.active) drawSpore(ctx, spore, t);
-    }
-    for (const pest of state.pests) {
-      if (pest.active) drawPest(ctx, pest, t);
-    }
-    // Particles.
-    for (const pt of state.particles) {
-      ctx.globalAlpha = Math.max(0, pt.life / pt.maxLife);
-      ctx.fillStyle = pt.color;
+  for (const s of [-1, 1]) {
+    for (let i = 0; i < 3; i++) {
       ctx.beginPath();
-      ctx.arc(pt.x, pt.y, pt.size, 0, Math.PI * 2);
+      ctx.moveTo(s * 4 + i * 3 - 3, s * 7);
+      ctx.lineTo(s * 8 + i * 3 - 3, s * 13);
+      ctx.stroke();
+    }
+  }
+  ctx.fillStyle = '#e2453c';
+  ctx.beginPath();
+  ctx.arc(-4, -4, 2.4, 0, Math.PI * 2);
+  ctx.arc(4, -4, 2.4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.beginPath();
+  ctx.arc(12, -2, 1.6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawGardener(ctx, g, time) {
+  const bob = g.moving ? Math.sin(g.walkPhase) * 2 : Math.sin(time * 2) * 1;
+  const blink = g.blink > 0 && Math.floor(time * 12) % 2 === 0;
+  ctx.save();
+  if (blink) ctx.globalAlpha = 0.35;
+  ctx.translate(g.x, g.y + bob * 0.4);
+  // Shadow.
+  ctx.fillStyle = 'rgba(0,0,0,0.25)';
+  ctx.beginPath();
+  ctx.ellipse(0, 16, 16, 5, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // Legs.
+  ctx.strokeStyle = '#3a5a2e';
+  ctx.lineWidth = 6;
+  const step = g.moving ? Math.sin(g.walkPhase) * 5 : 0;
+  ctx.beginPath();
+  ctx.moveTo(-4, 6);
+  ctx.lineTo(-4 + step, 16);
+  ctx.moveTo(4, 6);
+  ctx.lineTo(4 - step, 16);
+  ctx.stroke();
+  // Body: overalls.
+  ctx.fillStyle = '#4a7dd6';
+  roundRect(ctx, -13, -8, 26, 20, 8);
+  ctx.fill();
+  // Shirt sleeves and arms.
+  ctx.fillStyle = '#e2574c';
+  ctx.beginPath();
+  ctx.arc(-13, 0, 6, 0, Math.PI * 2);
+  ctx.arc(13, 0, 6, 0, Math.PI * 2);
+  ctx.fill();
+  // Head and straw hat.
+  ctx.fillStyle = '#f2c79b';
+  ctx.beginPath();
+  ctx.arc(0, -16, 11, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#e8c15a';
+  ctx.beginPath();
+  ctx.ellipse(0, -22, 17, 5, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#d9a93b';
+  ctx.beginPath();
+  ctx.arc(0, -24, 9, Math.PI, 0);
+  ctx.fill();
+  // The watering can, held out in front, tilting while watering.
+  const tilt = g.canTilt > 0 ? -0.7 : -0.15;
+  ctx.save();
+  ctx.translate(g.facing * 15, 2);
+  ctx.rotate(g.facing * tilt);
+  ctx.fillStyle = '#7fae9e';
+  roundRect(ctx, -8, -6, 16, 12, 3);
+  ctx.fill();
+  ctx.strokeStyle = '#5d8a7d';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(g.facing * 8, -2);
+  ctx.lineTo(g.facing * 18, -8);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(-g.facing * 8, -4);
+  ctx.quadraticCurveTo(-g.facing * 15, -4, -g.facing * 14, 2);
+  ctx.stroke();
+  if (g.canTilt > 0) {
+    ctx.fillStyle = 'rgba(120,190,255,0.85)';
+    for (let i = 0; i < 3; i++) {
+      ctx.beginPath();
+      ctx.arc(g.facing * (20 + i * 4), -2 + i * 8, 2.4, 0, Math.PI * 2);
       ctx.fill();
     }
-    ctx.globalAlpha = 1;
+  }
+  ctx.restore();
+  ctx.restore();
+}
 
-    drawGardener(ctx, state, t);
-    drawHud(ctx, state);
+function drawHud(ctx, world) {
+  // Hearts, top-left.
+  for (let i = 0; i < 3; i++) {
+    drawHeart(ctx, 44 + i * 36, 34, 13, i < world.hearts);
+  }
+  ctx.fillStyle = 'rgba(0,0,0,0.35)';
+  ctx.font = 'bold 13px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillText('HEARTS', 32, 62);
 
-    if (screen === SCREEN_TITLE) drawTitle(ctx, state);
-    else if (screen === SCREEN_OVER) drawOver(ctx, state, best);
-    else if (screen === SCREEN_PAUSED) drawPaused(ctx);
+  // Score, top-centre.
+  ctx.fillStyle = 'rgba(0,0,0,0.3)';
+  roundRect(ctx, VIEW_W / 2 - 110, 12, 220, 44, 12);
+  ctx.fill();
+  ctx.fillStyle = '#ffe066';
+  ctx.font = 'bold 26px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(`SCORE ${world.score}`, VIEW_W / 2, 43);
+
+  // Season calendar, top-right: season + day, day dots, day progress.
+  const season = seasonOf(world.day);
+  ctx.fillStyle = 'rgba(0,0,0,0.3)';
+  roundRect(ctx, VIEW_W - 268, 12, 236, 56, 12);
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 19px sans-serif';
+  ctx.textAlign = 'right';
+  ctx.fillText(`${season} · Day ${world.day} of ${TOTAL_DAYS}`, VIEW_W - 48, 36);
+  for (let d = 1; d <= TOTAL_DAYS; d++) {
+    ctx.beginPath();
+    ctx.arc(VIEW_W - 236 + (d - 1) * 22, 56, 6, 0, Math.PI * 2);
+    ctx.fillStyle = d < world.day ? '#8fd07a' : d === world.day ? '#ffe066' : 'rgba(255,255,255,0.35)';
+    ctx.fill();
+  }
+  const frac = world.state === 'playing' ? world.dayTime / 40 : 0;
+  ctx.fillStyle = 'rgba(255,255,255,0.3)';
+  ctx.fillRect(VIEW_W - 214, 52, 150, 5);
+  ctx.fillStyle = '#ffe066';
+  ctx.fillRect(VIEW_W - 214, 52, 150 * Math.min(1, frac), 5);
+
+  // Seed inventory, bottom-left: three seed slots and the next-seed preview.
+  const panelY = VIEW_H - 92;
+  ctx.fillStyle = 'rgba(0,0,0,0.35)';
+  roundRect(ctx, 24, panelY, 430, 76, 12);
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 13px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('SEEDS  (1/2/3 to select)', 38, panelY + 20);
+  CROP_ORDER.forEach((type, i) => {
+    const sx = 58 + i * 78;
+    const sy = panelY + 48;
+    if (world.selected === type) {
+      ctx.strokeStyle = '#ffe066';
+      ctx.lineWidth = 3;
+      roundRect(ctx, sx - 26, sy - 24, 52, 48, 8);
+      ctx.stroke();
+    }
+    drawSeedIcon(ctx, sx, sy, 34, type);
+    ctx.fillStyle = world.seeds[type] > 0 ? '#ffffff' : '#ff9d9d';
+    ctx.font = 'bold 15px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(`×${world.seeds[type]}`, sx, sy + 34);
+  });
+  // Next-seed preview.
+  ctx.fillStyle = 'rgba(255,255,255,0.12)';
+  roundRect(ctx, 288, panelY + 12, 150, 52, 8);
+  ctx.fill();
+  ctx.fillStyle = '#ffe9a8';
+  ctx.font = 'bold 12px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('NEXT SEED', 300, panelY + 29);
+  drawSeedIcon(ctx, 316, panelY + 46, 24, world.nextSeed);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 13px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(CROPS[world.nextSeed].name, 336, panelY + 50);
+
+  // Controls hint, bottom-right.
+  ctx.fillStyle = 'rgba(0,0,0,0.35)';
+  ctx.font = '13px sans-serif';
+  ctx.textAlign = 'right';
+  ctx.fillText('WASD / arrows move · click a bed to work it', VIEW_W - 24, VIEW_H - 58);
+  ctx.fillText('Space water · E harvest · Q plant · M mute', VIEW_W - 24, VIEW_H - 38);
+}
+
+function drawBackdrop(ctx, world) {
+  const [top, bottom] = SEASON_GRASS[seasonOf(world.day)];
+  const grad = ctx.createLinearGradient(0, 0, 0, VIEW_H);
+  grad.addColorStop(0, top);
+  grad.addColorStop(1, bottom);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  // Decorative grass tufts and pebbles outside the fence.
+  ctx.fillStyle = 'rgba(0,0,0,0.12)';
+  for (let i = 0; i < 40; i++) {
+    const px = ((i * 173) % 1240) + 20;
+    const py = 84 + ((i * 97) % 560);
+    if (px > PLOT.x - 20 && px < PLOT.x + PLOT.w + 20 && py > PLOT.y - 20 && py < PLOT.y + PLOT.h + 20) continue;
+    ctx.beginPath();
+    ctx.ellipse(px, py, 5, 3, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // Fence around the plot.
+  ctx.fillStyle = '#a9805a';
+  ctx.fillRect(PLOT.x - 14, PLOT.y - 10, PLOT.w + 28, 8);
+  ctx.fillRect(PLOT.x - 14, PLOT.y + PLOT.h + 2, PLOT.w + 28, 8);
+  for (let x = PLOT.x - 14; x <= PLOT.x + PLOT.w + 14; x += 54) {
+    ctx.fillRect(x, PLOT.y - 16, 8, 20);
+    ctx.fillRect(x, PLOT.y + PLOT.h - 4, 8, 20);
+  }
+  ctx.fillStyle = 'rgba(0,0,0,0.08)';
+  ctx.fillRect(PLOT.x, PLOT.y, PLOT.w, PLOT.h);
+}
+
+function drawBanner(ctx, world) {
+  if (!world.banner || world.bannerT <= 0) return;
+  const alpha = Math.min(1, world.bannerT);
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = 'rgba(0,0,0,0.45)';
+  roundRect(ctx, VIEW_W / 2 - 190, 84, 380, 46, 12);
+  ctx.fill();
+  ctx.fillStyle = '#ffe066';
+  ctx.font = 'bold 24px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(world.banner, VIEW_W / 2, 115);
+  ctx.restore();
+}
+
+function drawPopups(ctx, world) {
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 16px sans-serif';
+  for (const p of world.popups) {
+    ctx.save();
+    ctx.globalAlpha = 1 - p.t / 1.1;
+    ctx.fillStyle = p.color;
+    ctx.fillText(p.text, p.x, p.y - p.t * 34);
     ctx.restore();
   }
+}
 
-  return { draw };
+function drawTitle(ctx, world) {
+  ctx.fillStyle = 'rgba(20,40,16,0.55)';
+  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  ctx.fillStyle = 'rgba(0,0,0,0.45)';
+  roundRect(ctx, VIEW_W / 2 - 360, 150, 720, 380, 20);
+  ctx.fill();
+  ctx.strokeStyle = '#ffe066';
+  ctx.lineWidth = 3;
+  roundRect(ctx, VIEW_W / 2 - 360, 150, 720, 380, 20);
+  ctx.stroke();
+  ctx.fillStyle = '#ffe066';
+  ctx.font = 'bold 64px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('SPROUT KEEPER', VIEW_W / 2, 232);
+  ctx.fillStyle = '#cfe8b0';
+  ctx.font = '20px sans-serif';
+  ctx.fillText('Grow a garden worth keeping — one watering at a time.', VIEW_W / 2, 272);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '17px sans-serif';
+  ctx.fillText('Move: WASD or arrows (or click)   ·   1/2/3 choose a seed', VIEW_W / 2, 330);
+  ctx.fillText('Click a bed to plant   ·   Space to water   ·   E or walk over to harvest', VIEW_W / 2, 358);
+  ctx.fillText('Squash beetles by walking into them — standing still gets you bitten!', VIEW_W / 2, 386);
+  ctx.fillText('Radish 2 waterings · +15      Sunflower 3 · +25      Pumpkin 5 · +50', VIEW_W / 2, 424);
+  const pulse = 0.6 + 0.4 * Math.sin(world.time * 3);
+  ctx.save();
+  ctx.globalAlpha = pulse;
+  ctx.fillStyle = '#ffe066';
+  ctx.font = 'bold 24px sans-serif';
+  ctx.fillText('Click or press Enter to start', VIEW_W / 2, 486);
+  ctx.restore();
+}
+
+function drawGameOver(ctx, world) {
+  ctx.fillStyle = 'rgba(30,16,8,0.6)';
+  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  ctx.fillStyle = 'rgba(0,0,0,0.5)';
+  roundRect(ctx, VIEW_W / 2 - 360, 170, 720, 340, 20);
+  ctx.fill();
+  ctx.strokeStyle = '#e2453c';
+  ctx.lineWidth = 3;
+  roundRect(ctx, VIEW_W / 2 - 360, 170, 720, 340, 20);
+  ctx.stroke();
+  ctx.fillStyle = '#ff9d9d';
+  ctx.font = 'bold 52px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('THE GARDEN WITHERED', VIEW_W / 2, 248);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '22px sans-serif';
+  ctx.fillText(
+    world.overReason === 'season'
+      ? 'The season has ended — the last day is done.'
+      : 'The beetles won this time — your hearts ran out.',
+    VIEW_W / 2,
+    296,
+  );
+  ctx.fillStyle = '#ffe066';
+  ctx.font = 'bold 34px sans-serif';
+  ctx.fillText(`FINAL SCORE  ${world.score}`, VIEW_W / 2, 356);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '20px sans-serif';
+  ctx.fillText(
+    `Day reached: ${world.dayReached} of ${TOTAL_DAYS}  ·  Harvests: ${world.harvests}  ·  Beetles squashed: ${world.squashes}`,
+    VIEW_W / 2,
+    398,
+  );
+  const pulse = 0.6 + 0.4 * Math.sin(world.time * 3);
+  ctx.save();
+  ctx.globalAlpha = pulse;
+  ctx.fillStyle = '#ffe066';
+  ctx.font = 'bold 22px sans-serif';
+  ctx.fillText('Press R or click to play again', VIEW_W / 2, 462);
+  ctx.restore();
+}
+
+export function drawWorld(ctx, world) {
+  drawBackdrop(ctx, world);
+  for (const bed of world.beds) drawBed(ctx, bed, world.time);
+  for (const pest of world.pests) drawPest(ctx, pest, world.time);
+  if (world.state !== 'title') drawGardener(ctx, world.gardener, world.time);
+  drawHud(ctx, world);
+  drawBanner(ctx, world);
+  drawPopups(ctx, world);
+  if (world.state === 'title') drawTitle(ctx, world);
+  if (world.state === 'over') drawGameOver(ctx, world);
 }
