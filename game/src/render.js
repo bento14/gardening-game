@@ -7,6 +7,7 @@ import { BED_H, BED_W, PLOT, VIEW_H, VIEW_W } from './world.js';
 import { TOTAL_DAYS, seasonOf, inSeasonCrops } from './seasons.js';
 import { CROPS, CROP_ORDER, stageOf } from './crops.js';
 import { SEEDS_PER_BUY, seedPrice } from './market.js';
+import { skyHud, skyNextHud, skyRainDrops, skyLightningAt } from './weather.js';
 
 const SEASON_GRASS = {
   Spring: ['#7ec850', '#6db844'],
@@ -496,6 +497,21 @@ function drawHud(ctx, world) {
   ctx.font = 'bold 13px sans-serif';
   ctx.fillText(`In season: ${inSeason.map((t) => CROPS[t].name).join(' & ')} ×1.5`, VIEW_W - 40, 78);
 
+  // Today's sky, under the calendar, with tomorrow's forecast beneath it.
+  const sky = world.weather;
+  if (sky) {
+    ctx.fillStyle = 'rgba(0,0,0,0.28)';
+    roundRect(ctx, VIEW_W - 320, 100, 296, 52, 10);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '600 15px sans-serif';
+    ctx.textAlign = 'right';
+    ctx.fillText(skyHud(sky), VIEW_W - 40, 120);
+    ctx.fillStyle = 'rgba(255,255,255,0.7)';
+    ctx.font = '13px sans-serif';
+    ctx.fillText(skyNextHud(world.weatherNext), VIEW_W - 40, 140);
+  }
+
   // Seed inventory, bottom-left: five seed slots with prices and season tags.
   const panelY = VIEW_H - 96;
   ctx.fillStyle = 'rgba(0,0,0,0.35)';
@@ -504,7 +520,7 @@ function drawHud(ctx, world) {
   ctx.fillStyle = '#ffffff';
   ctx.font = 'bold 13px sans-serif';
   ctx.textAlign = 'left';
-  ctx.fillText(`SEEDS  (1–5 select · B buys ${SEEDS_PER_BUY} of the selected seed)`, 38, panelY + 19);
+  ctx.fillText(`SEEDS  (1–6 select · B buys ${SEEDS_PER_BUY} of the selected seed)`, 38, panelY + 19);
   CROP_ORDER.forEach((type, i) => {
     const sx = 62 + i * 76;
     const sy = panelY + 50;
@@ -553,7 +569,7 @@ function drawHud(ctx, world) {
   ctx.textAlign = 'left';
   ctx.fillText(`HARVEST BASKET   ·   earned ${world.earned} coins`, hx + 14, panelY + 19);
   CROP_ORDER.forEach((type, i) => {
-    const ix = hx + 40 + i * 104;
+    const ix = hx + 40 + i * 92;
     drawSeedIcon(ctx, ix, panelY + 50, 28, type);
     ctx.fillStyle = '#ffffff';
     ctx.font = 'bold 14px sans-serif';
@@ -743,6 +759,29 @@ function drawGameOver(ctx, world) {
   ctx.restore();
 }
 
+// Rain streaks, drawn over the garden while the sky is wet: each streak
+// keeps its lane and falls at a steady pace, so a replay shows the same
+// rain. A gale leans the drops sideways and flashes lightning now and then.
+function drawRain(ctx, world) {
+  const lean = world.weather.kind === 'gale' ? 26 : 6;
+  const streaks = skyRainDrops(world.time, 42, VIEW_W, VIEW_H, lean);
+  ctx.strokeStyle = 'rgba(174, 205, 255, 0.5)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  for (const drop of streaks) {
+    ctx.moveTo(drop.x, drop.y);
+    ctx.lineTo(drop.x - drop.lean, drop.y + 13);
+  }
+  ctx.stroke();
+  if (world.weather.kind === 'gale') {
+    const flash = skyLightningAt(world.time);
+    if (flash > 0) {
+      ctx.fillStyle = `rgba(255, 255, 240, ${flash})`;
+      ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+    }
+  }
+}
+
 export function drawWorld(ctx, world) {
   drawBackdrop(ctx, world);
   for (const bed of world.beds) drawBed(ctx, bed, world.time);
@@ -751,6 +790,7 @@ export function drawWorld(ctx, world) {
   // slim banner leaves the garden — and the gardener — in full view.
   if (world.state !== 'title' || world.compactTitle) drawGardener(ctx, world.gardener, world.time);
   drawParticles(ctx, world);
+  if (world.weather && world.weather.wet > 0) drawRain(ctx, world);
   drawHud(ctx, world);
   drawBanner(ctx, world);
   drawPopups(ctx, world);
