@@ -1,5 +1,6 @@
-// A tiny seeded random-number source (mulberry32) so a shot seed always replays
-// the same garden: the same pests, the same dawn bonuses, the same frame.
+// A tiny seeded random-number source (mulberry32) so a shot seed always
+// replays the same garden: the same pests, the same dawn bonuses, the same
+// frame, every time.
 export function mulberry32(seed) {
   let a = seed >>> 0;
   return function next() {
@@ -10,7 +11,7 @@ export function mulberry32(seed) {
   };
 }
 
-// A small helper bag around one generator: ints, picks and shuffles.
+// A small helper bag around one generator: ints, ranges, picks, shuffles.
 export function makeRng(seed) {
   const next = mulberry32(seed);
   return {
@@ -23,11 +24,11 @@ export function makeRng(seed) {
     range(min, max) {
       return min + next() * (max - min);
     },
-    // One element of an array, uniformly.
+    // One element of a list, uniformly.
     pick(list) {
       return list[Math.floor(next() * list.length)];
     },
-    // A shuffled copy of an array (Fisher-Yates).
+    // A shuffled copy of a list (Fisher-Yates).
     shuffle(list) {
       const out = list.slice();
       for (let i = out.length - 1; i > 0; i--) {
