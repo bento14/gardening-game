@@ -5,6 +5,7 @@ import { makeRng } from './rng.js';
 import { SoundBank } from './audio.js';
 import { drawWorld } from './render.js';
 import { runShot } from './shots.js';
+import { CROP_ORDER } from './crops.js';
 
 const params = new URLSearchParams(window.location.search);
 const seed = Number(params.get('seed') || '1') || 1;
@@ -12,6 +13,9 @@ const shot = params.get('shot');
 const rng = makeRng(seed);
 const world = new World(rng);
 const sounds = new SoundBank();
+
+// Exposed for the screenshot tool and for debugging in the console.
+window.__world = world;
 
 const canvas = document.getElementById('game');
 canvas.width = VIEW_W;
@@ -89,8 +93,13 @@ window.addEventListener('keydown', (event) => {
     return;
   }
   if (world.state !== 'playing') return;
-  if (event.code === 'Digit1' || event.code === 'Digit2' || event.code === 'Digit3') {
-    world.selectSeed(['radish', 'sunflower', 'pumpkin'][Number(event.code.slice(-1)) - 1]);
+  if (event.code.startsWith('Digit')) {
+    const n = Number(event.code.slice(-1));
+    if (n >= 1 && n <= CROP_ORDER.length) world.selectSeed(CROP_ORDER[n - 1]);
+    return;
+  }
+  if (event.code === 'KeyB') {
+    if (world.buySelectedSeeds()) sounds.coin();
     return;
   }
   if (event.code === 'Space') {
