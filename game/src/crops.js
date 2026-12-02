@@ -1,9 +1,10 @@
-// The five crops of Sprout Keeper. Each pays off on its own schedule and
+// The six crops of Sprout Keeper. Each pays off on its own schedule and
 // loves one season: harvest it in its season and it pays half again as much.
 //   - Radish: quick and cheap, the Spring sprinter.
 //   - Carrot: steady Spring roots, ready a little later.
 //   - Sunflower: tall Summer gold, worth the wait.
 //   - Tomato: Summer vines that fruit in clusters.
+//   - Corn: tall Summer stalks, a mid-season earner between tomato and pumpkin.
 //   - Pumpkin: the slow Autumn giant, the biggest payout of all.
 export const CROPS = {
   radish: {
@@ -70,6 +71,22 @@ export const CROPS = {
     ripeDark: '#a8242f',
     seed: '#f4d35e',
   },
+  corn: {
+    key: 'corn',
+    name: 'Corn',
+    short: 'Cor',
+    seasonTag: 'Sum',
+    season: 'Summer',
+    waterings: 4,
+    points: 30,
+    coins: 12,
+    seedCost: 7,
+    leaf: '#3a7d2c',
+    sprout: '#7cc24e',
+    ripe: '#ffd23e',
+    ripeDark: '#d9a400',
+    seed: '#f7e8b0',
+  },
   pumpkin: {
     key: 'pumpkin',
     name: 'Pumpkin',
@@ -88,7 +105,7 @@ export const CROPS = {
   },
 };
 
-export const CROP_ORDER = ['radish', 'carrot', 'sunflower', 'tomato', 'pumpkin'];
+export const CROP_ORDER = ['radish', 'carrot', 'sunflower', 'tomato', 'corn', 'pumpkin'];
 
 // The payout multiplier for harvesting a crop in the given season: 1.5 in
 // its own season, 1.0 otherwise. This is the game's central choice — plant
