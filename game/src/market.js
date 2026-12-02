@@ -33,8 +33,15 @@ export function harvestPayout(type, season) {
 // The seed grant at each dawn: a few of everything, plus one extra of the
 // bonus seed the morning drew.
 export function dawnSeedGrant(nextSeed) {
-  const grant = { radish: 4, carrot: 3, sunflower: 3, tomato: 2, pumpkin: 2 };
-  grant[nextSeed] += 1;
+  const grant = {
+    radish: 4,
+    carrot: 3,
+    sunflower: 3,
+    tomato: 2,
+    corn: 2,
+    pumpkin: 2,
+  };
+  grant[nextSeed] = grant[nextSeed] + 1;
   return grant;
 }
 
