@@ -6,6 +6,7 @@
 import { CROPS, CROP_ORDER, newCrop, stageOf } from './crops.js';
 import { TOTAL_DAYS, seasonOf, dawnLine } from './seasons.js';
 import { buySeeds, dawnSeedGrant, emptyHarvestBasket, harvestPayout, seedPrice } from './market.js';
+import { forecastFor, updateSky, dampenBeds, skyPestHaste, skyBanner, skyHarvestBonus, skyStreakFor, skyDawnGrant } from './weather.js';
 
 export const VIEW_W = 1280;
 export const VIEW_H = 720;
@@ -52,7 +53,7 @@ export class World {
     this.spent = 0;
     this.earned = 0;
     this.hearts = 3;
-    this.seeds = { radish: 8, carrot: 6, sunflower: 6, tomato: 4, pumpkin: 4 };
+    this.seeds = { radish: 8, carrot: 6, sunflower: 6, tomato: 4, corn: 5, pumpkin: 4 };
     this.harvested = emptyHarvestBasket();
     this.selected = 'radish';
     this.nextSeed = this.drawBonusSeed();
@@ -90,6 +91,10 @@ export class World {
     this.harvests = 0;
     this.squashes = 0;
     this.grewOvernight = 0;
+    this.weather = forecastFor(this.rng, 1);
+    this.weatherNext = forecastFor(this.rng, 2);
+    this.skyStreak = 1;
+    this.skyClock = 0;
     if (demo) this.plantDemoGarden();
   }
 
@@ -168,7 +173,7 @@ export class World {
       bed.crop = null;
       bed.moisture = 0;
     }
-    this.seeds = { radish: 8, carrot: 6, sunflower: 6, tomato: 4, pumpkin: 4 };
+    this.seeds = { radish: 8, carrot: 6, sunflower: 6, tomato: 4, corn: 5, pumpkin: 4 };
     this.harvested = emptyHarvestBasket();
     this.coins = 20;
     this.spent = 0;
@@ -183,6 +188,7 @@ export class World {
     this.popups = [];
     this.spawnTimer = 4;
     this.showBanner(dawnLine(1));
+    this.banner = `${this.banner}  ·  ${skyBanner(this.weather)}`;
   }
 
   showBanner(text) {
@@ -279,6 +285,11 @@ export class World {
     this.score += pay.points;
     this.coins += pay.coins;
     this.earned += pay.coins;
+    const sunBonus = skyHarvestBonus(this.weather, this.skyStreak);
+    if (sunBonus > 0) {
+      this.score += sunBonus;
+      this.popup(bed.x, bed.y - 106, `Sun-ripened +${sunBonus}`, '#ffe066');
+    }
     this.harvested[bed.crop.type]++;
     this.harvests++;
     this.popup(bed.x, bed.y - 40, `+${pay.points}`, '#ffe066');
@@ -349,15 +360,26 @@ export class World {
     this.pests = [];
     const grew = this.overnightGrowth();
     this.day++;
+    const prevSky = this.weather ? this.weather.kind : null;
+    this.weather = this.weatherNext;
+    this.weatherNext = forecastFor(this.rng, this.day + 1);
+    this.skyStreak = skyStreakFor(this.weather.kind, prevSky, this.skyStreak);
+    if (this.weather.wet > 0) dampenBeds(this);
     this.dayTime = 0;
     this.spawnTimer = 4;
     const grant = dawnSeedGrant(this.nextSeed);
+    skyDawnGrant(this.weather, grant, this.nextSeed);
     for (const key of CROP_ORDER) this.seeds[key] += grant[key];
     this.nextSeed = this.drawBonusSeed();
     this.addScore(10);
     this.showBanner(
       grew > 0 ? `${dawnLine(this.day)}  ·  ${grew} crops grew overnight!` : dawnLine(this.day),
     );
+    this.banner = `${this.banner}  ·  ${skyBanner(this.weather)}`;
+    if (this.weather.kind === 'gale') {
+      for (let s = 0; s < 2; s++) this.spawnPest();
+      this.popup(this.gardener.x, this.gardener.y - 44, 'The gale blows beetles in!', '#ffd97a');
+    }
   }
 
   spawnPest() {
@@ -385,6 +407,8 @@ export class World {
       target: null,
       wobble: this.rng.range(0, Math.PI * 2),
     });
+    const latest = this.pests[this.pests.length - 1];
+    latest.speed = Math.round(latest.speed * skyPestHaste(this.weather));
   }
 
   // A beetle's target: the nearest living crop, or the gardener when the beds are bare.
@@ -525,13 +549,16 @@ export class World {
     this.spawnTimer -= dt;
     const interval = this.endMode ? 3.4 : Math.max(2.6, 4.6 - this.day * 0.5);
     if (this.spawnTimer <= 0) {
-      this.spawnTimer = interval;
+      this.spawnTimer = interval / skyPestHaste(this.weather);
       this.spawnPest();
     }
     for (const pest of this.pests.slice()) {
       if (this.state !== 'playing') break;
       this.updatePest(pest, dt);
     }
+
+    // The sky's own work: rain waters a thirsty bed now and then.
+    updateSky(this, dt);
 
     // The day clock.
     this.dayTime += dt;
